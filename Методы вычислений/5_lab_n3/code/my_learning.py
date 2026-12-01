@@ -31,8 +31,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# MODELS = (MLPModel, CNNModel, ViTModel)
-MODELS = (ViTModel,)
+MODELS = (MLPModel, CNNModel, ViTModel)
 
 # Фиксация seed для воспроизводимости
 SEED = 42
