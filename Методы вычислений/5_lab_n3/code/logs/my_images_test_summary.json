@@ -1,0 +1,17 @@
+{
+  "MLPModel": {
+    "accuracy": 0.7,
+    "correct": 42,
+    "total": 60
+  },
+  "CNNModel": {
+    "accuracy": 0.9,
+    "correct": 54,
+    "total": 60
+  },
+  "ViTModel": {
+    "accuracy": 0.9333333333333333,
+    "correct": 56,
+    "total": 60
+  }
+}

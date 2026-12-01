@@ -1,0 +1,14 @@
+{
+  "double_blocks": true,
+  "conv_channels_exp": 6,
+  "linear_size_exp": 8,
+  "kernel_size": 3,
+  "activation": "SiLU",
+  "bias": true,
+  "dropout_conv1": 0.023765830107758026,
+  "dropout_linear": 0.39218865400726366,
+  "batch_size": 32,
+  "optimizer": "SGD_nesterov",
+  "dropout_conv2": 0.2727085932153954,
+  "sgd_lr": 0.00722650575133163
+}

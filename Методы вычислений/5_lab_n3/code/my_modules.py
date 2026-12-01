@@ -2,65 +2,28 @@ import copy
 import json
 import logging
 import random
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, Protocol
 
 import numpy as np
 import optuna
 import torch
 from torch import nn, optim
 from torch.utils.data import DataLoader, TensorDataset
-from torchvision.datasets.vision import VisionDataset
-from torchvision.transforms import v2
-
-# Фиксация seed для воспроизводимости
-SEED = 42
-torch.manual_seed(SEED)
-np.random.seed(SEED)
-random.seed(SEED)
-
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-# Автотюнинг cuDNN под фиксированный размер входа
-torch.backends.cudnn.benchmark = True
-
-# Константы обучения
-N_FOLDS = 6            # число фолдов кросс-валидации
-MAX_EPOCHS = 50        # максимум эпох на одну модель
-PATIENCE = 5           # ранняя остановка: эпох без улучшения val loss
-WARMUP_EPOCHS = 3      # разогрев lr для AdamW
-N_TRIALS = 50          # число итераций Optuna
-MIN_DELTA = 1e-4       # минимальное улучшение val loss для сброса patience
-EVAL_BATCH_SIZE = 1024 # размер батча при оценке (val/test)
-
-# Параллелизм
-N_PARALLEL_TRIALS = 1  # сколько итераций Optuna обучается одновременно (потоки)
-
-CRITERION = nn.CrossEntropyLoss()
-
-# Аугментации и нормализация выполняются на GPU батчами (transforms v2
-# поддерживают батчевые CUDA-тензоры), CPU-конвейер с DataLoader не нужен
-TRAIN_TRANSFORM = v2.Compose([
-    # Переводим в float32 и масштабируем значения из [0, 255] в [0.0, 1.0] (замена ToTensor)
-    v2.ToDtype(torch.float32, scale=True),
-    # Геометрические искажения: поворот ±15°, сдвиг до 10%, масштаб 90-110%
-    v2.RandomAffine(degrees=(-15, 15), translate=(0.1, 0.1), scale=(0.9, 1.1)),
-    # Небольшое перспективное искажение (имитация наклона листа) с вероятностью 30%
-    v2.RandomPerspective(distortion_scale=0.2, p=0.3),
-    # Случайное перекрытие части цифры (Cutout / Random Erasing)
-    v2.RandomErasing(p=0.2, scale=(0.02, 0.12)),
-    # Нормализация по среднему и стандартному отклонению MNIST
-    v2.Normalize(mean=[0.1307], std=[0.3081]),
-])
-
-EVAL_TRANSFORM = v2.Compose([
-    v2.ToDtype(torch.float32, scale=True),
-    v2.Normalize(mean=[0.1307], std=[0.3081]),
-])
 
 
-def get_activation(activation_function: Literal["ReLU", "SiLU", "GELU"]) -> nn.ReLU | nn.SiLU | nn.GELU:
+class TensorClassificationDataset(Protocol):
+    """Датасет с тензорными картинками и метками, как torchvision MNIST."""
+
+    data: torch.Tensor
+    targets: torch.Tensor
+
+
+def get_activation(
+    activation_function: Literal["ReLU", "SiLU", "GELU"],
+) -> nn.ReLU | nn.SiLU | nn.GELU:
+    """Слой активации по его имени (для сэмплирования из Optuna)."""
     match activation_function:
         case "ReLU":
             return nn.ReLU()
@@ -72,7 +35,14 @@ def get_activation(activation_function: Literal["ReLU", "SiLU", "GELU"]) -> nn.R
             raise ValueError(f"Unknown activation function: {activation_function}")
 
 
-def k_fold_generator(n_samples: int, k: int = 5, shuffle: bool = True, seed: int = SEED) -> Generator[tuple[list[int], list[int]]]:
+def k_fold_generator(
+    n_samples: int, k: int, seed: int, shuffle: bool = True
+) -> Generator[tuple[list[int], list[int]]]:
+    """Генератор K фолдов: на каждом шаге отдаёт (индексы train, индексы val).
+
+    Разбиение детерминировано при фиксированном seed; остаток от деления
+    n_samples на k распределяется по первым фолдам.
+    """
     indices = list(range(n_samples))
 
     if shuffle:
@@ -99,10 +69,12 @@ def layer_sizes(n_layers: int, a: int) -> list[int]:
     return [2 ** (a - i) for i in range(n_layers + 1)]
 
 
-def to_gpu_tensors(dataset: VisionDataset) -> tuple[torch.Tensor, torch.Tensor]:
+def to_gpu_tensors(
+    dataset: TensorClassificationDataset, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor]:
     """MNIST целиком в видеопамять: картинки (N, 1, 28, 28) uint8 и метки (N,)."""
-    images = dataset.data.unsqueeze(1).to(DEVICE)
-    labels = dataset.targets.to(DEVICE)
+    images = dataset.data.unsqueeze(1).to(device)
+    labels = dataset.targets.to(device)
     return images, labels
 
 
@@ -137,36 +109,51 @@ def make_loader(
     )
 
 
-def evaluate_loss(model: nn.Module, loader: DataLoader) -> float:
+def evaluate_loss(
+    model: nn.Module,
+    loader: DataLoader,
+    criterion: nn.Module,
+    eval_transform: Callable[[torch.Tensor], torch.Tensor],
+) -> float:
+    """Средний лосс модели на выборке (взвешенный по размеру батчей)."""
     model.eval()
     loss_sum, n_samples = 0.0, 0
     with torch.no_grad():
         for batch_x, batch_y in loader:
-            out = model(EVAL_TRANSFORM(batch_x))
-            loss_sum += CRITERION(out, batch_y).item() * batch_y.size(0)
+            out = model(eval_transform(batch_x))
+            loss_sum += criterion(out, batch_y).item() * batch_y.size(0)
             n_samples += batch_y.size(0)
     return loss_sum / n_samples
 
 
-def evaluate_accuracy(model: nn.Module, loader: DataLoader) -> float:
+def evaluate_accuracy(
+    model: nn.Module,
+    loader: DataLoader,
+    eval_transform: Callable[[torch.Tensor], torch.Tensor],
+) -> float:
+    """Доля верных предсказаний (argmax логитов) на выборке."""
     model.eval()
     correct, total = 0, 0
     with torch.no_grad():
         for batch_x, batch_y in loader:
-            preds = model(EVAL_TRANSFORM(batch_x)).argmax(dim=1)
+            preds = model(eval_transform(batch_x)).argmax(dim=1)
             correct += (preds == batch_y).sum().item()
             total += batch_y.size(0)
     return correct / total
 
 
 def make_optimizer(
-    model: nn.Module, optimizer_name: str, lr: float, weight_decay: float = 0.0
+    model: nn.Module,
+    optimizer_name: str,
+    lr: float,
+    warmup_epochs: int,
+    weight_decay: float = 0.0,
 ) -> tuple[optim.Optimizer, optim.lr_scheduler.LRScheduler | None]:
     if optimizer_name == "AdamW_warmup":
         optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
-        # Линейный разогрев lr в первые WARMUP_EPOCHS эпох
+        # Линейный разогрев lr в первые warmup_epochs эпох
         scheduler = optim.lr_scheduler.LambdaLR(
-            optimizer, lambda epoch: min(1.0, (epoch + 1) / WARMUP_EPOCHS)
+            optimizer, lambda epoch: min(1.0, (epoch + 1) / warmup_epochs)
         )
     elif optimizer_name == "SGD_nesterov":
         optimizer = optim.SGD(model.parameters(), lr=lr, momentum=0.9, nesterov=True)
@@ -176,10 +163,19 @@ def make_optimizer(
     return optimizer, scheduler
 
 
-def build_optimizer(model: nn.Module, params: dict) -> tuple[optim.Optimizer, optim.lr_scheduler.LRScheduler | None]:
+def build_optimizer(
+    model: nn.Module, params: dict, warmup_epochs: int
+) -> tuple[optim.Optimizer, optim.lr_scheduler.LRScheduler | None]:
+    """Оптимизатор и (опционально) планировщик lr по подобранным параметрам."""
     if params["optimizer"] == "AdamW_warmup":
-        return make_optimizer(model, "AdamW_warmup", params["adamw_lr"], params["adamw_weight_decay"])
-    return make_optimizer(model, "SGD_nesterov", params["sgd_lr"])
+        return make_optimizer(
+            model,
+            "AdamW_warmup",
+            params["adamw_lr"],
+            warmup_epochs,
+            params["adamw_weight_decay"],
+        )
+    return make_optimizer(model, "SGD_nesterov", params["sgd_lr"], warmup_epochs)
 
 
 def train_one_model(
@@ -188,17 +184,17 @@ def train_one_model(
     val_loader: DataLoader,
     optimizer: optim.Optimizer,
     scheduler: optim.lr_scheduler.LRScheduler | None,
-    max_epochs: int | None = None,
-    patience: int | None = None,
+    max_epochs: int,
+    patience: int,
+    criterion: nn.Module,
+    train_transform: Callable[[torch.Tensor], torch.Tensor],
+    eval_transform: Callable[[torch.Tensor], torch.Tensor],
+    min_delta: float,
 ) -> dict:
     """Обучение с ранней остановкой по лоссу на валидационной выборке.
 
     Возвращает веса лучшей эпохи, лоссы на ней и историю обучения.
     """
-    if max_epochs is None:
-        max_epochs = MAX_EPOCHS
-    if patience is None:
-        patience = PATIENCE
     best_val_loss = float("inf")
     best_train_loss = float("inf")
     best_state = None
@@ -209,24 +205,24 @@ def train_one_model(
         model.train()
         train_loss_sum, n_train = 0.0, 0
         for batch_x, batch_y in train_loader:
-            batch_x = TRAIN_TRANSFORM(batch_x)
+            batch_x = train_transform(batch_x)
             optimizer.zero_grad()
             out = model(batch_x)
-            loss = CRITERION(out, batch_y)
+            loss = criterion(out, batch_y)
             loss.backward()
             optimizer.step()
             train_loss_sum += loss.item() * batch_y.size(0)
             n_train += batch_y.size(0)
         train_loss = train_loss_sum / n_train
 
-        val_loss = evaluate_loss(model, val_loader)
+        val_loss = evaluate_loss(model, val_loader, criterion, eval_transform)
         history["train_loss"].append(train_loss)
         history["val_loss"].append(val_loss)
 
         if scheduler is not None:
             scheduler.step()
 
-        if val_loss < best_val_loss - MIN_DELTA:
+        if val_loss < best_val_loss - min_delta:
             best_val_loss = val_loss
             best_train_loss = train_loss
             best_state = copy.deepcopy(model.state_dict())
@@ -247,7 +243,9 @@ def train_one_model(
     }
 
 
-def _setup_logger(name: str, log_dir: str | Path, filename: str, verbose: bool) -> logging.Logger:
+def _setup_logger(
+    name: str, log_dir: str | Path, filename: str, verbose: bool
+) -> logging.Logger:
     """Логгер с записью в файл log_dir/filename и, при verbose=True, в терминал."""
     log_path = Path(log_dir)
     log_path.mkdir(parents=True, exist_ok=True)
@@ -301,51 +299,95 @@ class SearchableModelMixin:
         param_ranges: dict,
         meta: dict,
         max_epochs: int,
+        patience: int,
         logger: logging.Logger,
+        *,
+        device: torch.device,
+        seed: int,
+        n_folds: int,
+        eval_batch_size: int,
+        warmup_epochs: int,
+        criterion: nn.Module,
+        train_transform: Callable[[torch.Tensor], torch.Tensor],
+        eval_transform: Callable[[torch.Tensor], torch.Tensor],
+        min_delta: float,
     ) -> float:
         params = cls._sample_params(trial, param_ranges)
 
         test_loader = (
-            make_loader(test_images, test_labels, batch_size=EVAL_BATCH_SIZE, shuffle=False)
-            if test_images is not None else None
+            make_loader(
+                test_images, test_labels, batch_size=eval_batch_size, shuffle=False
+            )
+            if test_images is not None and test_labels is not None
+            else None
         )
 
         fold_train_losses, fold_val_losses, fold_test_losses = [], [], []
 
-        for fold, (train_idx, val_idx) in enumerate(k_fold_generator(train_images.size(0), k=N_FOLDS)):
+        for fold, (train_idx, val_idx) in enumerate(
+            k_fold_generator(train_images.size(0), n_folds, seed)
+        ):
             train_loader = make_loader(
-                train_images[train_idx], train_labels[train_idx],
-                batch_size=params["batch_size"], shuffle=True, drop_last=True,
+                train_images[train_idx],
+                train_labels[train_idx],
+                batch_size=params["batch_size"],
+                shuffle=True,
+                drop_last=True,
             )
             val_loader = make_loader(
-                train_images[val_idx], train_labels[val_idx],
-                batch_size=EVAL_BATCH_SIZE, shuffle=False,
+                train_images[val_idx],
+                train_labels[val_idx],
+                batch_size=eval_batch_size,
+                shuffle=False,
             )
 
             # Модель и оптимизатор инициализируются заново для каждого фолда
-            fold_model = cls._build_model(params, meta).to(DEVICE)
-            fold_optimizer, fold_scheduler = build_optimizer(fold_model, params)
+            fold_model = cls._build_model(params, meta).to(device)
+            fold_optimizer, fold_scheduler = build_optimizer(
+                fold_model, params, warmup_epochs
+            )
 
-            result = train_one_model(fold_model, train_loader, val_loader, fold_optimizer, fold_scheduler, max_epochs=max_epochs)
+            result = train_one_model(
+                fold_model,
+                train_loader,
+                val_loader,
+                fold_optimizer,
+                fold_scheduler,
+                max_epochs=max_epochs,
+                patience=patience,
+                criterion=criterion,
+                train_transform=train_transform,
+                eval_transform=eval_transform,
+                min_delta=min_delta,
+            )
 
             fold_train_losses.append(result["best_train_loss"])
             fold_val_losses.append(result["best_val_loss"])
 
             # Лосс на тесте логируется, но НЕ участвует в отборе гиперпараметров
             if test_loader is not None:
-                test_loss = evaluate_loss(fold_model, test_loader)
+                test_loss = evaluate_loss(
+                    fold_model, test_loader, criterion, eval_transform
+                )
                 fold_test_losses.append(test_loss)
                 logger.info(
                     "Trial %d fold %d/%d: train_loss=%.4f val_loss=%.4f test_loss=%.4f (epochs=%d)",
-                    trial.number, fold + 1, N_FOLDS,
-                    result["best_train_loss"], result["best_val_loss"], test_loss,
+                    trial.number,
+                    fold + 1,
+                    n_folds,
+                    result["best_train_loss"],
+                    result["best_val_loss"],
+                    test_loss,
                     result["stopped_epoch"],
                 )
             else:
                 logger.info(
                     "Trial %d fold %d/%d: train_loss=%.4f val_loss=%.4f (epochs=%d)",
-                    trial.number, fold + 1, N_FOLDS,
-                    result["best_train_loss"], result["best_val_loss"],
+                    trial.number,
+                    fold + 1,
+                    n_folds,
+                    result["best_train_loss"],
+                    result["best_val_loss"],
                     result["stopped_epoch"],
                 )
 
@@ -364,11 +406,18 @@ class SearchableModelMixin:
             trial.set_user_attr("fold_test_losses", fold_test_losses)
             trial.set_user_attr("mean_test_loss", float(np.mean(fold_test_losses)))
 
-        mean_test = f" mean_test_loss={np.mean(fold_test_losses):.4f}" if fold_test_losses else ""
+        mean_test = (
+            f" mean_test_loss={np.mean(fold_test_losses):.4f}"
+            if fold_test_losses
+            else ""
+        )
         logger.info(
             "Trial %d finished: params=%s | mean_train_loss=%.4f mean_val_loss=%.4f%s",
-            trial.number, trial.params,
-            np.mean(fold_train_losses), np.mean(fold_val_losses), mean_test,
+            trial.number,
+            trial.params,
+            np.mean(fold_train_losses),
+            np.mean(fold_val_losses),
+            mean_test,
         )
 
         # Целевая метрика — средний лосс на валидационных фолдах (тест не используется)
@@ -386,15 +435,26 @@ class SearchableModelMixin:
     @classmethod
     def find_hyperparameters(
         cls,
-        train_dataset: VisionDataset,
-        test_dataset: VisionDataset | None = None,
+        train_dataset: TensorClassificationDataset,
+        test_dataset: TensorClassificationDataset | None = None,
         param_ranges: dict | None = None,
         *,
         log_dir: str | Path,
         best_params: dict | None = None,
         verbose: bool = True,
-        n_trials: int = N_TRIALS,
-        max_epochs: int = MAX_EPOCHS,
+        n_trials: int,
+        max_epochs: int,
+        patience: int,
+        device: torch.device,
+        seed: int,
+        n_folds: int,
+        n_parallel_trials: int,
+        eval_batch_size: int,
+        warmup_epochs: int,
+        criterion: nn.Module,
+        train_transform: Callable[[torch.Tensor], torch.Tensor],
+        eval_transform: Callable[[torch.Tensor], torch.Tensor],
+        min_delta: float,
     ) -> dict:
         """Подбор гиперпараметров кросс-валидацией и Optuna.
 
@@ -409,22 +469,36 @@ class SearchableModelMixin:
             best_params — уже известные лучшие гиперпараметры: добавляются
                 в study как стартовая итерация;
             verbose — дублировать логи в терминал;
-            n_trials, max_epochs — бюджет подбора.
+            n_trials — число итераций Optuna;
+            max_epochs, patience — бюджет обучения одной модели;
+            device — устройство обучения;
+            seed — фиксированный seed (сэмплер Optuna и разбиение на фолды);
+            n_folds — число фолдов кросс-валидации;
+            n_parallel_trials — сколько итераций Optuna обучается одновременно;
+            eval_batch_size — размер батча при оценке (val/test);
+            warmup_epochs — разогрев lr для AdamW;
+            criterion — функция потерь;
+            train_transform, eval_transform — аугментации обучения и оценки;
+            min_delta — минимальное улучшение val loss для сброса patience.
 
         Возвращает словарь подобранных гиперпараметров.
         """
-        logger = _setup_logger(f"{cls.__name__}.search", log_dir, "hyperparameter_search.log", verbose)
-        ranges = dict(cls.DEFAULT_PARAM_RANGES if param_ranges is None else param_ranges)
+        logger = _setup_logger(
+            f"{cls.__name__}.search", log_dir, "hyperparameter_search.log", verbose
+        )
+        ranges = dict(
+            cls.DEFAULT_PARAM_RANGES if param_ranges is None else param_ranges
+        )
 
-        train_images, train_labels = to_gpu_tensors(train_dataset)
+        train_images, train_labels = to_gpu_tensors(train_dataset, device)
         test_images = test_labels = None
         if test_dataset is not None:
-            test_images, test_labels = to_gpu_tensors(test_dataset)
+            test_images, test_labels = to_gpu_tensors(test_dataset, device)
         meta = dataset_meta(train_images, train_labels)
 
         study = optuna.create_study(
             direction="minimize",
-            sampler=optuna.samplers.TPESampler(seed=SEED),
+            sampler=optuna.samplers.TPESampler(seed=seed),
         )
         if best_params is not None:
             study.enqueue_trial(best_params)
@@ -432,11 +506,28 @@ class SearchableModelMixin:
 
         study.optimize(
             lambda trial: cls._objective(
-                trial, train_images, train_labels, test_images, test_labels,
-                ranges, meta, max_epochs, logger,
+                trial,
+                train_images,
+                train_labels,
+                test_images,
+                test_labels,
+                ranges,
+                meta,
+                max_epochs,
+                patience,
+                logger,
+                device=device,
+                seed=seed,
+                n_folds=n_folds,
+                eval_batch_size=eval_batch_size,
+                warmup_epochs=warmup_epochs,
+                criterion=criterion,
+                train_transform=train_transform,
+                eval_transform=eval_transform,
+                min_delta=min_delta,
             ),
             n_trials=n_trials,
-            n_jobs=N_PARALLEL_TRIALS,
+            n_jobs=n_parallel_trials,
         )
 
         cls._log_best_trial(study, logger)
@@ -451,14 +542,22 @@ class SearchableModelMixin:
     @classmethod
     def train_final(
         cls,
-        train_dataset: VisionDataset,
-        test_dataset: VisionDataset | None = None,
+        train_dataset: TensorClassificationDataset,
+        test_dataset: TensorClassificationDataset | None = None,
         *,
         hyperparameters: dict,
         log_dir: str | Path,
-        max_epochs: int = MAX_EPOCHS,
-        patience: int = PATIENCE,
         verbose: bool = True,
+        max_epochs: int,
+        patience: int,
+        device: torch.device,
+        seed: int,
+        eval_batch_size: int,
+        warmup_epochs: int,
+        criterion: nn.Module,
+        train_transform: Callable[[torch.Tensor], torch.Tensor],
+        eval_transform: Callable[[torch.Tensor], torch.Tensor],
+        min_delta: float,
     ) -> None:
         """Финальное обучение модели на подобранных гиперпараметрах.
 
@@ -468,45 +567,73 @@ class SearchableModelMixin:
         Ничего не возвращает: веса (final_model.pt), гиперпараметры
         (final_model_params.json), история лоссов (history.json) и метрики
         на тесте (test_metrics.json) сохраняются в log_dir.
+
+        Аргументы: hyperparameters — подобранные гиперпараметры; log_dir —
+        папка для артефактов; verbose — дублировать логи в терминал;
+        max_epochs, patience — бюджет обучения; device — устройство;
+        seed — seed перемешивания при разбиении 9:1; eval_batch_size — батч
+        при оценке (val/test); warmup_epochs — разогрев lr для AdamW;
+        criterion, train_transform, eval_transform — функция потерь и
+        трансформации обучения/оценки; min_delta — порог улучшения val loss.
         """
-        logger = _setup_logger(f"{cls.__name__}.final", log_dir, "final_training.log", verbose)
+        logger = _setup_logger(
+            f"{cls.__name__}.final", log_dir, "final_training.log", verbose
+        )
         log_path = Path(log_dir)
 
-        train_images, train_labels = to_gpu_tensors(train_dataset)
+        train_images, train_labels = to_gpu_tensors(train_dataset, device)
         meta = dataset_meta(train_images, train_labels)
 
         n_samples = train_images.size(0)
         indices = list(range(n_samples))
-        rng = random.Random(SEED)
+        rng = random.Random(seed)
         rng.shuffle(indices)
 
         split = int(0.9 * n_samples)
         train_idx, val_idx = indices[:split], indices[split:]
 
         train_loader = make_loader(
-            train_images[train_idx], train_labels[train_idx],
-            batch_size=hyperparameters["batch_size"], shuffle=True, drop_last=True,
+            train_images[train_idx],
+            train_labels[train_idx],
+            batch_size=hyperparameters["batch_size"],
+            shuffle=True,
+            drop_last=True,
         )
         val_loader = make_loader(
-            train_images[val_idx], train_labels[val_idx],
-            batch_size=EVAL_BATCH_SIZE, shuffle=False,
+            train_images[val_idx],
+            train_labels[val_idx],
+            batch_size=eval_batch_size,
+            shuffle=False,
         )
 
         test_loader = None
         if test_dataset is not None:
-            test_images, test_labels = to_gpu_tensors(test_dataset)
-            test_loader = make_loader(test_images, test_labels, batch_size=EVAL_BATCH_SIZE, shuffle=False)
+            test_images, test_labels = to_gpu_tensors(test_dataset, device)
+            test_loader = make_loader(
+                test_images, test_labels, batch_size=eval_batch_size, shuffle=False
+            )
 
-        model = cls._build_model(hyperparameters, meta).to(DEVICE)
-        optimizer, scheduler = build_optimizer(model, hyperparameters)
+        model = cls._build_model(hyperparameters, meta).to(device)
+        optimizer, scheduler = build_optimizer(model, hyperparameters, warmup_epochs)
 
         result = train_one_model(
-            model, train_loader, val_loader, optimizer, scheduler,
-            max_epochs=max_epochs, patience=patience,
+            model,
+            train_loader,
+            val_loader,
+            optimizer,
+            scheduler,
+            max_epochs=max_epochs,
+            patience=patience,
+            criterion=criterion,
+            train_transform=train_transform,
+            eval_transform=eval_transform,
+            min_delta=min_delta,
         )
         logger.info(
             "Final model trained %d epochs: train_loss=%.4f val_loss=%.4f",
-            result["stopped_epoch"], result["best_train_loss"], result["best_val_loss"],
+            result["stopped_epoch"],
+            result["best_train_loss"],
+            result["best_val_loss"],
         )
 
         # Тест — один раз на лучших весах, после всего подбора и обучения
@@ -516,9 +643,11 @@ class SearchableModelMixin:
             "epochs": result["stopped_epoch"],
         }
         if test_loader is not None:
-            test_loss = evaluate_loss(model, test_loader)
-            test_acc = evaluate_accuracy(model, test_loader)
-            logger.info("Final model on TEST: loss=%.4f accuracy=%.4f", test_loss, test_acc)
+            test_loss = evaluate_loss(model, test_loader, criterion, eval_transform)
+            test_acc = evaluate_accuracy(model, test_loader, eval_transform)
+            logger.info(
+                "Final model on TEST: loss=%.4f accuracy=%.4f", test_loss, test_acc
+            )
             metrics["test_loss"] = test_loss
             metrics["test_accuracy"] = test_acc
 
@@ -533,7 +662,9 @@ class SearchableModelMixin:
         logger.info("Artifacts saved to %s", log_path)
 
 
-class MLP_model(SearchableModelMixin, nn.Module):
+class MLPModel(SearchableModelMixin, nn.Module):
+    """Многослойный перцептрон: Flatten -> [Linear, BatchNorm, активация, Dropout]*N -> Linear."""
+
     DEFAULT_PARAM_RANGES: ClassVar[dict] = {
         "n_layers": (1, 4),
         # a >= n_layers + 1, чтобы наименьший скрытый слой имел размер >= 2
@@ -547,34 +678,40 @@ class MLP_model(SearchableModelMixin, nn.Module):
         "sgd_lr": (1e-3, 1e-1),
     }
 
-    def __init__(self, in_features: int, num_classes: int, hiddenSize: list[int], nLayers: int, activationFunction: Literal["ReLU", "SiLU", "GELU"], dropout: float):
+    def __init__(
+        self,
+        in_features: int,
+        num_classes: int,
+        hidden_size: list[int],
+        n_layers: int,
+        activation_function: Literal["ReLU", "SiLU", "GELU"],
+        dropout: float,
+    ):
         super().__init__()
 
-        if len(hiddenSize) != nLayers + 1:
-            raise ValueError("hiddenSize length must be equal to nLayers + 1")
+        if len(hidden_size) != n_layers + 1:
+            raise ValueError("hidden_size length must be equal to n_layers + 1")
 
-        self.linearSequential = nn.Sequential(
+        self.linear_sequential = nn.Sequential(
             nn.Flatten(),
-            nn.Linear(in_features, hiddenSize[0]),
-            nn.BatchNorm1d(hiddenSize[0]),
-            get_activation(activationFunction),
+            nn.Linear(in_features, hidden_size[0]),
+            nn.BatchNorm1d(hidden_size[0]),
+            get_activation(activation_function),
             nn.Dropout(dropout),
         )
 
-        for i in range(nLayers):
-            self.linearSequential += nn.Sequential(
-                nn.Linear(hiddenSize[i], hiddenSize[i + 1]),
-                nn.BatchNorm1d(hiddenSize[i + 1]),
-                get_activation(activationFunction),
+        for i in range(n_layers):
+            self.linear_sequential += nn.Sequential(
+                nn.Linear(hidden_size[i], hidden_size[i + 1]),
+                nn.BatchNorm1d(hidden_size[i + 1]),
+                get_activation(activation_function),
                 nn.Dropout(dropout),
             )
 
-        self.linearSequential += nn.Sequential(
-            nn.Linear(hiddenSize[-1], num_classes)
-        )
+        self.linear_sequential += nn.Sequential(nn.Linear(hidden_size[-1], num_classes))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.linearSequential(x)
+        return self.linear_sequential(x)
 
     @classmethod
     def _sample_params(cls, trial: optuna.Trial, param_ranges: dict) -> dict:
@@ -584,15 +721,27 @@ class MLP_model(SearchableModelMixin, nn.Module):
         params = {
             "n_layers": n_layers,
             # a >= n_layers + 1, чтобы наименьший скрытый слой имел размер >= 2
-            "hidden_size_exp": trial.suggest_int("hidden_size_exp", max(r["hidden_size_exp"][0], n_layers + 1), r["hidden_size_exp"][1]),
-            "activation": trial.suggest_categorical("activation", list(r["activation"])),
+            "hidden_size_exp": trial.suggest_int(
+                "hidden_size_exp",
+                max(r["hidden_size_exp"][0], n_layers + 1),
+                r["hidden_size_exp"][1],
+            ),
+            "activation": trial.suggest_categorical(
+                "activation", list(r["activation"])
+            ),
             "dropout": trial.suggest_float("dropout", *r["dropout"]),
-            "batch_size": trial.suggest_categorical("batch_size", list(r["batch_size"])),
+            "batch_size": trial.suggest_categorical(
+                "batch_size", list(r["batch_size"])
+            ),
             "optimizer": trial.suggest_categorical("optimizer", list(r["optimizer"])),
         }
         if params["optimizer"] == "AdamW_warmup":
-            params["adamw_lr"] = trial.suggest_float("adamw_lr", *r["adamw_lr"], log=True)
-            params["adamw_weight_decay"] = trial.suggest_float("adamw_weight_decay", *r["adamw_weight_decay"], log=True)
+            params["adamw_lr"] = trial.suggest_float(
+                "adamw_lr", *r["adamw_lr"], log=True
+            )
+            params["adamw_weight_decay"] = trial.suggest_float(
+                "adamw_weight_decay", *r["adamw_weight_decay"], log=True
+            )
         else:
             params["sgd_lr"] = trial.suggest_float("sgd_lr", *r["sgd_lr"], log=True)
         return params
@@ -601,18 +750,29 @@ class MLP_model(SearchableModelMixin, nn.Module):
     def _build_model(cls, params: dict, meta: dict) -> nn.Module:
         n_layers = params["n_layers"]
         sizes = layer_sizes(n_layers, params["hidden_size_exp"])
-        return cls(meta["in_features"], meta["num_classes"], sizes, n_layers, params["activation"], params["dropout"])
+        return cls(
+            meta["in_features"],
+            meta["num_classes"],
+            sizes,
+            n_layers,
+            params["activation"],
+            params["dropout"],
+        )
 
     @classmethod
     def _trial_user_attrs(cls, params: dict) -> dict:
-        return {"layer_sizes": layer_sizes(params["n_layers"], params["hidden_size_exp"])}
+        return {
+            "layer_sizes": layer_sizes(params["n_layers"], params["hidden_size_exp"])
+        }
 
 
-class CNN_model(SearchableModelMixin, nn.Module):
+class CNNModel(SearchableModelMixin, nn.Module):
+    """Свёрточная сеть: 1-2 блока [Conv, Conv, MaxPool, Dropout2d] + MLP-голова."""
+
     DEFAULT_PARAM_RANGES: ClassVar[dict] = {
         "double_blocks": (False, True),
         "kernel_size": (3, 5),
-        # число каналов: 2^exp; в doubleBlocks второй блок удваивает каналы ещё раз
+        # число каналов: 2^exp; в double_blocks второй блок удваивает каналы ещё раз
         "conv_channels_exp": (4, 6),
         "linear_size_exp": (7, 10),
         "activation": ("ReLU", "SiLU", "GELU"),
@@ -626,68 +786,117 @@ class CNN_model(SearchableModelMixin, nn.Module):
         "sgd_lr": (1e-3, 1e-1),
     }
 
-    def __init__(self, convHiddenSize: list[int], linearHiddenSize: int, doubleBlocks: bool, kernelSize: int, activationFunction: Literal["ReLU", "SiLU", "GELU"], bias: bool, dropout: list[float]):
+    def __init__(
+        self,
+        conv_hidden_size: list[int],
+        linear_hidden_size: int,
+        double_blocks: bool,
+        kernel_size: int,
+        activation_function: Literal["ReLU", "SiLU", "GELU"],
+        bias: bool,
+        dropout: list[float],
+    ):
         super().__init__()
 
-        if not((not doubleBlocks and len(convHiddenSize) == 2) or (doubleBlocks and len(convHiddenSize) == 4)):
-            raise ValueError("convHiddenSize length must be equal 4 if doubleBlocks, else equal 2")
-        if not((not doubleBlocks and len(dropout) == 2) or (doubleBlocks and len(dropout) == 3)):
-            raise ValueError("dropout length must be equal 3 if doubleBlocks, else equal 2")
+        if not (
+            (not double_blocks and len(conv_hidden_size) == 2)
+            or (double_blocks and len(conv_hidden_size) == 4)
+        ):
+            raise ValueError(
+                "conv_hidden_size length must be equal 4 if double_blocks, else equal 2"
+            )
+        if not (
+            (not double_blocks and len(dropout) == 2)
+            or (double_blocks and len(dropout) == 3)
+        ):
+            raise ValueError(
+                "dropout length must be equal 3 if double_blocks, else equal 2"
+            )
 
-        padding = kernelSize // 2
+        padding = kernel_size // 2
 
-        self.convBlock = nn.Sequential(
-            nn.Conv2d(1, convHiddenSize[0], kernel_size=kernelSize, padding=padding, bias=bias),
-            nn.BatchNorm2d(convHiddenSize[0]),
-            get_activation(activationFunction),
-            nn.Conv2d(convHiddenSize[0], convHiddenSize[1], kernel_size=kernelSize, padding=padding, bias=False),
-            nn.BatchNorm2d(convHiddenSize[1]),
-            get_activation(activationFunction),
+        self.conv_block = nn.Sequential(
+            nn.Conv2d(
+                1,
+                conv_hidden_size[0],
+                kernel_size=kernel_size,
+                padding=padding,
+                bias=bias,
+            ),
+            nn.BatchNorm2d(conv_hidden_size[0]),
+            get_activation(activation_function),
+            nn.Conv2d(
+                conv_hidden_size[0],
+                conv_hidden_size[1],
+                kernel_size=kernel_size,
+                padding=padding,
+                bias=False,
+            ),
+            nn.BatchNorm2d(conv_hidden_size[1]),
+            get_activation(activation_function),
             nn.MaxPool2d(2),
             nn.Dropout2d(dropout[0]),
         )
 
-        if doubleBlocks:
-            self.convBlock += nn.Sequential(
-                nn.Conv2d(convHiddenSize[1], convHiddenSize[2], kernel_size=kernelSize, padding=padding, bias=bias),
-                nn.BatchNorm2d(convHiddenSize[2]),
-                get_activation(activationFunction),
-                nn.Conv2d(convHiddenSize[2], convHiddenSize[3], kernel_size=kernelSize, padding=padding, bias=False),
-                nn.BatchNorm2d(convHiddenSize[3]),
-                get_activation(activationFunction),
+        if double_blocks:
+            self.conv_block += nn.Sequential(
+                nn.Conv2d(
+                    conv_hidden_size[1],
+                    conv_hidden_size[2],
+                    kernel_size=kernel_size,
+                    padding=padding,
+                    bias=bias,
+                ),
+                nn.BatchNorm2d(conv_hidden_size[2]),
+                get_activation(activation_function),
+                nn.Conv2d(
+                    conv_hidden_size[2],
+                    conv_hidden_size[3],
+                    kernel_size=kernel_size,
+                    padding=padding,
+                    bias=False,
+                ),
+                nn.BatchNorm2d(conv_hidden_size[3]),
+                get_activation(activation_function),
                 nn.MaxPool2d(2),
                 nn.Dropout2d(dropout[1]),
             )
-            self.linearBlock = nn.Sequential(
+            self.linear_block = nn.Sequential(
                 nn.Flatten(),
-                nn.Linear(convHiddenSize[-1] * 7 * 7, linearHiddenSize, bias=False),
-                nn.BatchNorm1d(linearHiddenSize),
-                get_activation(activationFunction),
+                nn.Linear(conv_hidden_size[-1] * 7 * 7, linear_hidden_size, bias=False),
+                nn.BatchNorm1d(linear_hidden_size),
+                get_activation(activation_function),
                 nn.Dropout(dropout[-1]),
-                nn.Linear(linearHiddenSize, 10)
+                nn.Linear(linear_hidden_size, 10),
             )
         else:
-            self.linearBlock = nn.Sequential(
+            self.linear_block = nn.Sequential(
                 nn.Flatten(),
-                nn.Linear(convHiddenSize[-1] * 14 * 14, linearHiddenSize, bias=False),
-                nn.BatchNorm1d(linearHiddenSize),
-                get_activation(activationFunction),
+                nn.Linear(
+                    conv_hidden_size[-1] * 14 * 14, linear_hidden_size, bias=False
+                ),
+                nn.BatchNorm1d(linear_hidden_size),
+                get_activation(activation_function),
                 nn.Dropout(dropout[-1]),
-                nn.Linear(linearHiddenSize, 10)
+                nn.Linear(linear_hidden_size, 10),
             )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.linearBlock(self.convBlock(x))
+        return self.linear_block(self.conv_block(x))
 
     @classmethod
     def _arch(cls, params: dict) -> tuple[list[int], int, list[float]]:
         """Размеры свёрток/линейного слоя и dropout'ы из гиперпараметров."""
         exp = params["conv_channels_exp"]
         if params["double_blocks"]:
-            conv_sizes = [2 ** exp, 2 ** (exp + 1), 2 ** (exp + 1), 2 ** (exp + 2)]
-            dropout = [params["dropout_conv1"], params["dropout_conv2"], params["dropout_linear"]]
+            conv_sizes = [2**exp, 2 ** (exp + 1), 2 ** (exp + 1), 2 ** (exp + 2)]
+            dropout = [
+                params["dropout_conv1"],
+                params["dropout_conv2"],
+                params["dropout_linear"],
+            ]
         else:
-            conv_sizes = [2 ** exp, 2 ** (exp + 1)]
+            conv_sizes = [2**exp, 2 ** (exp + 1)]
             dropout = [params["dropout_conv1"], params["dropout_linear"]]
         return conv_sizes, 2 ** params["linear_size_exp"], dropout
 
@@ -695,22 +904,42 @@ class CNN_model(SearchableModelMixin, nn.Module):
     def _sample_params(cls, trial: optuna.Trial, param_ranges: dict) -> dict:
         r = param_ranges
         params = {
-            "double_blocks": trial.suggest_categorical("double_blocks", list(r["double_blocks"])),
-            "conv_channels_exp": trial.suggest_int("conv_channels_exp", *r["conv_channels_exp"]),
-            "linear_size_exp": trial.suggest_int("linear_size_exp", *r["linear_size_exp"]),
-            "kernel_size": trial.suggest_categorical("kernel_size", list(r["kernel_size"])),
-            "activation": trial.suggest_categorical("activation", list(r["activation"])),
+            "double_blocks": trial.suggest_categorical(
+                "double_blocks", list(r["double_blocks"])
+            ),
+            "conv_channels_exp": trial.suggest_int(
+                "conv_channels_exp", *r["conv_channels_exp"]
+            ),
+            "linear_size_exp": trial.suggest_int(
+                "linear_size_exp", *r["linear_size_exp"]
+            ),
+            "kernel_size": trial.suggest_categorical(
+                "kernel_size", list(r["kernel_size"])
+            ),
+            "activation": trial.suggest_categorical(
+                "activation", list(r["activation"])
+            ),
             "bias": trial.suggest_categorical("bias", list(r["bias"])),
             "dropout_conv1": trial.suggest_float("dropout_conv1", *r["dropout_conv"]),
-            "dropout_linear": trial.suggest_float("dropout_linear", *r["dropout_linear"]),
-            "batch_size": trial.suggest_categorical("batch_size", list(r["batch_size"])),
+            "dropout_linear": trial.suggest_float(
+                "dropout_linear", *r["dropout_linear"]
+            ),
+            "batch_size": trial.suggest_categorical(
+                "batch_size", list(r["batch_size"])
+            ),
             "optimizer": trial.suggest_categorical("optimizer", list(r["optimizer"])),
         }
         if params["double_blocks"]:
-            params["dropout_conv2"] = trial.suggest_float("dropout_conv2", *r["dropout_conv"])
+            params["dropout_conv2"] = trial.suggest_float(
+                "dropout_conv2", *r["dropout_conv"]
+            )
         if params["optimizer"] == "AdamW_warmup":
-            params["adamw_lr"] = trial.suggest_float("adamw_lr", *r["adamw_lr"], log=True)
-            params["adamw_weight_decay"] = trial.suggest_float("adamw_weight_decay", *r["adamw_weight_decay"], log=True)
+            params["adamw_lr"] = trial.suggest_float(
+                "adamw_lr", *r["adamw_lr"], log=True
+            )
+            params["adamw_weight_decay"] = trial.suggest_float(
+                "adamw_weight_decay", *r["adamw_weight_decay"], log=True
+            )
         else:
             params["sgd_lr"] = trial.suggest_float("sgd_lr", *r["sgd_lr"], log=True)
         return params
@@ -718,7 +947,15 @@ class CNN_model(SearchableModelMixin, nn.Module):
     @classmethod
     def _build_model(cls, params: dict, meta: dict) -> nn.Module:
         conv_sizes, linear_size, dropout = cls._arch(params)
-        return cls(conv_sizes, linear_size, params["double_blocks"], params["kernel_size"], params["activation"], params["bias"], dropout)
+        return cls(
+            conv_sizes,
+            linear_size,
+            params["double_blocks"],
+            params["kernel_size"],
+            params["activation"],
+            params["bias"],
+            dropout,
+        )
 
     @classmethod
     def _trial_user_attrs(cls, params: dict) -> dict:
@@ -726,7 +963,13 @@ class CNN_model(SearchableModelMixin, nn.Module):
         return {"conv_hidden_size": conv_sizes, "linear_hidden_size": linear_size}
 
 
-class myMultiheadAttention(nn.Module):
+class MyMultiheadAttention(nn.Module):
+    """Мультиголовое self-attention с объединённой QKV-проекцией.
+
+    Внутри — nn.functional.scaled_dot_product_attention (эффективные
+    CUDA-ядра внимания), dropout применяется только в режиме обучения.
+    """
+
     def __init__(
         self,
         embed_dim: int,
@@ -750,7 +993,9 @@ class myMultiheadAttention(nn.Module):
         self.out_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.out_dropout = nn.Dropout(dropout)
 
-    def forward(self, x: torch.Tensor, attn_mask: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(
+        self, x: torch.Tensor, attn_mask: torch.Tensor | None = None
+    ) -> torch.Tensor:
         B, N, D = x.shape
 
         # Получаем Q, K, V: (B, N, 3 * D) -> (B, N, 3, num_heads, head_dim)
@@ -763,7 +1008,9 @@ class myMultiheadAttention(nn.Module):
         # Вычисляем внимание (FlashAttention / Memory-Efficient kernel)
         # Dropout применяется только в режиме обучения (self.training)
         attn_out = nn.functional.scaled_dot_product_attention(
-            q, k, v,
+            q,
+            k,
+            v,
             attn_mask=attn_mask,
             dropout_p=self.dropout_p if self.training else 0.0,
         )  # (B, num_heads, N, head_dim)
@@ -774,14 +1021,17 @@ class myMultiheadAttention(nn.Module):
         # Выходная проекция
         return self.out_dropout(self.out_proj(attn_out))
 
+
 class EncodingBlock(nn.Module):
+    """Блок трансформера (pre-norm): attention и MLP с остаточными связями."""
+
     def __init__(self, embed_dim: int, num_heads: int, mlp_dim: int, dropout: float):
         super().__init__()
         self.norm1 = nn.LayerNorm(embed_dim)
-        self.attn = myMultiheadAttention(embed_dim, num_heads, dropout=dropout)
+        self.attn = MyMultiheadAttention(embed_dim, num_heads, dropout=dropout)
 
         self.norm2 = nn.LayerNorm(embed_dim)
-        self.nn = nn.Sequential(
+        self.mlp = nn.Sequential(
             nn.Linear(embed_dim, mlp_dim),
             nn.GELU(),
             nn.Dropout(dropout),
@@ -790,11 +1040,15 @@ class EncodingBlock(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # Pre-norm: нормализация перед attention/MLP, вокруг — остаточные связи
         x = x + self.attn(self.norm1(x))
-        x = x + self.nn(self.norm2(x))
+        x = x + self.mlp(self.norm2(x))
         return x
 
-class ViT_model(SearchableModelMixin, nn.Module):
+
+class ViTModel(SearchableModelMixin, nn.Module):
+    """Vision Transformer: Conv-эмбеддинг патчей + CLS-токен + стек EncodingBlock."""
+
     DEFAULT_PARAM_RANGES: ClassVar[dict] = {
         # 28 делится на 2, 4 и 7 без остатка
         "patch_size": (2, 4, 7),
@@ -847,10 +1101,12 @@ class ViT_model(SearchableModelMixin, nn.Module):
         self.pos_dropout = nn.Dropout(dropout)
 
         # 4. Стек Encoding Blocks (глубина depth — гиперпараметр)
-        self.blocks = nn.Sequential(*[
-            EncodingBlock(embed_dim, num_heads, mlp_dim, dropout)
-            for _ in range(depth)
-        ])
+        self.blocks = nn.Sequential(
+            *[
+                EncodingBlock(embed_dim, num_heads, mlp_dim, dropout)
+                for _ in range(depth)
+            ]
+        )
 
         # 5. Финальная нормализация перед разделением (Norm на схеме)
         self.norm = nn.LayerNorm(embed_dim)
@@ -867,7 +1123,7 @@ class ViT_model(SearchableModelMixin, nn.Module):
 
         # Concatenate Prediction Token в начало последовательности
         cls_tokens = self.cls_token.expand(B, -1, -1)  # (B, 1, embed_dim)
-        x = torch.cat((cls_tokens, x), dim=1)          # (B, num_patches + 1, embed_dim)
+        x = torch.cat((cls_tokens, x), dim=1)  # (B, num_patches + 1, embed_dim)
 
         # Добавление Position Embedding
         x = self.pos_dropout(x + self.pos_embed)
@@ -890,19 +1146,29 @@ class ViT_model(SearchableModelMixin, nn.Module):
         r = param_ranges
         embed_dim = trial.suggest_categorical("embed_dim", list(r["embed_dim"]))
         params = {
-            "patch_size": trial.suggest_categorical("patch_size", list(r["patch_size"])),
+            "patch_size": trial.suggest_categorical(
+                "patch_size", list(r["patch_size"])
+            ),
             "embed_dim": embed_dim,
             "depth": trial.suggest_int("depth", *r["depth"]),
             # embed_dim должен делиться на num_heads нацело
-            "num_heads": trial.suggest_categorical("num_heads", [h for h in r["num_heads"] if embed_dim % h == 0]),
+            "num_heads": trial.suggest_categorical(
+                "num_heads", [h for h in r["num_heads"] if embed_dim % h == 0]
+            ),
             "mlp_ratio": trial.suggest_categorical("mlp_ratio", list(r["mlp_ratio"])),
             "dropout": trial.suggest_float("dropout", *r["dropout"]),
-            "batch_size": trial.suggest_categorical("batch_size", list(r["batch_size"])),
+            "batch_size": trial.suggest_categorical(
+                "batch_size", list(r["batch_size"])
+            ),
             "optimizer": trial.suggest_categorical("optimizer", list(r["optimizer"])),
         }
         if params["optimizer"] == "AdamW_warmup":
-            params["adamw_lr"] = trial.suggest_float("adamw_lr", *r["adamw_lr"], log=True)
-            params["adamw_weight_decay"] = trial.suggest_float("adamw_weight_decay", *r["adamw_weight_decay"], log=True)
+            params["adamw_lr"] = trial.suggest_float(
+                "adamw_lr", *r["adamw_lr"], log=True
+            )
+            params["adamw_weight_decay"] = trial.suggest_float(
+                "adamw_weight_decay", *r["adamw_weight_decay"], log=True
+            )
         else:
             params["sgd_lr"] = trial.suggest_float("sgd_lr", *r["sgd_lr"], log=True)
         return params

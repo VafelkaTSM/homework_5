@@ -1,0 +1,12 @@
+{
+  "class": "MLPModel",
+  "params": {
+    "n_layers": 2,
+    "hidden_size_exp": 11,
+    "activation": "GELU",
+    "dropout": 0.10516634521024251,
+    "batch_size": 32,
+    "optimizer": "SGD_nesterov",
+    "sgd_lr": 0.009883062657821642
+  }
+}

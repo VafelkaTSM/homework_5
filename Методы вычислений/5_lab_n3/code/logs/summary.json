@@ -1,0 +1,9 @@
+{
+  "ViTModel": {
+    "train_loss": 0.11952646471062872,
+    "val_loss": 0.0314153409699599,
+    "epochs": 24,
+    "test_loss": 0.02801840222775936,
+    "test_accuracy": 0.9906
+  }
+}

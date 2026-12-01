@@ -1,0 +1,3 @@
+2026-11-28 19:38:31,657 [INFO] Final model trained 22 epochs: train_loss=0.1464 val_loss=0.0371
+2026-11-28 19:38:31,873 [INFO] Final model on TEST: loss=0.0353 accuracy=0.9891
+2026-11-28 19:38:31,897 [INFO] Artifacts saved to logs\MLPModel
