@@ -2,3 +2,6 @@
 __pycache__
 data
 test.py
+logs\CNNModel\final_model.pt
+logs\MLPModel\final_model.pt
+logs\ViTModel\final_model.pt

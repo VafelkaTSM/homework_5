@@ -1,9 +1,0 @@
-{
-  "class": "MLPModel",
-  "params": {
-    "n_layers": 1,
-    "hidden_size_exp": 6,
-    "activation": "ReLU",
-    "dropout": 0.0
-  }
-}
