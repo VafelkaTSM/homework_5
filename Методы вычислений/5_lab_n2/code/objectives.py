@@ -147,3 +147,33 @@ class Himmelblau(TargetFunction):
         v = x[0] + x[1] ** 2 - 7.0
         return np.array([[4.0 * u + 8.0 * x[0] ** 2 + 2.0, 4.0 * (x[0] + x[1])],
                          [4.0 * (x[0] + x[1]), 4.0 * v + 8.0 * x[1] ** 2 + 2.0]])
+
+
+class Rastrigin(TargetFunction):
+    """f = 10 n + sum [x_i^2 - 10 cos(2 pi x_i)], минимум f = 0 в (0, ..., 0).
+
+    Мультимодальная функция: локальные минимумы расположены в узлах
+    целочисленной решётки, глобальный минимум — в начале координат.
+    """
+
+    name = "Растригин"
+    x0 = np.array([-1.0, 2.0])
+    xlim = (-5.12, 5.12)
+    ylim = (-5.12, 5.12)
+    levels = np.geomspace(0.1, 100.0, 25)
+
+    def __init__(self) -> None:
+        super().__init__(self._func, self._grad, self._hess)
+
+    @staticmethod
+    def _func(x: Vector) -> float:
+        return float(10.0 * x.size
+                     + np.sum(x ** 2 - 10.0 * np.cos(2.0 * np.pi * x)))
+
+    @staticmethod
+    def _grad(x: Vector) -> Vector:
+        return 2.0 * x + 20.0 * np.pi * np.sin(2.0 * np.pi * x)
+
+    @staticmethod
+    def _hess(x: Vector) -> Vector:
+        return np.diag(2.0 + 40.0 * np.pi ** 2 * np.cos(2.0 * np.pi * x))

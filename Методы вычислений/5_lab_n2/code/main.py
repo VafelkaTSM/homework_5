@@ -1,10 +1,10 @@
 """Лабораторная работа № 2 «Методы численной оптимизации».
 
-Блок 1. Градиентные методы первого порядка (Розенброк, Химмельблау):
-    наискорейший спуск, градиентный и покомпонентный спуски с фиксированным
-    шагом, покомпонентный спуск (последовательный и со случайным
-    перемешиванием), момент Нестерова, Adam, Adagrad, RMSProp; градиент —
-    аналитический и численный (конечные разности).
+Блок 1. Градиентные методы первого порядка (Розенброк, Химмельблау,
+    Растригин): наискорейший спуск, градиентный и покомпонентный спуски
+    с фиксированным шагом, покомпонентный спуск (последовательный и со
+    случайным перемешиванием), момент Нестерова, Adam, Adagrad, RMSProp;
+    градиент — аналитический и численный (конечные разности).
 Блок 2. Методы второго порядка: Ньютон и BFGS; гессиан — аналитический
     и численный.
 Блок 3. Методы нулевого порядка: Нелдер–Мид (2D и 6D Розенброк),
@@ -31,7 +31,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from least_squares import GaussNewton, LevenbergMarquardt, fitting_problem, rosenbrock_problem
-from objectives import Himmelblau, Rosenbrock, TargetFunction, Vector
+from objectives import Himmelblau, Rastrigin, Rosenbrock, TargetFunction, Vector
 from optimizers import (
     BFGS,
     Adagrad,
@@ -100,7 +100,7 @@ def _plot_first_order(ax: plt.Axes, obj: TargetFunction, method: Optimizer,
 
 def block1() -> None:
     """Блок 1: первый порядок, изолинии с траекториями (рис. 3 x 3)."""
-    for obj in (Rosenbrock(), Himmelblau()):
+    for obj in (Rosenbrock(), Himmelblau(), Rastrigin()):
         print(f"\n=== Блок 1. Первый порядок: {obj.name} ===")
         grid = _grid(obj)
         fig, axes = plt.subplots(3, 3, figsize=(15, 13))
@@ -112,11 +112,11 @@ def block1() -> None:
 
 
 def block2() -> None:
-    """Блок 2: Ньютон (аналит./числ. гессиан) и BFGS, рис. 2 x 3."""
+    """Блок 2: Ньютон (аналит./числ. гессиан) и BFGS, рис. 3 x 3."""
     print("\n=== Блок 2. Второй порядок ===")
-    fig, axes = plt.subplots(2, 3, figsize=(15, 9))
+    fig, axes = plt.subplots(3, 3, figsize=(15, 13.5))
     fig.suptitle("Методы второго порядка")
-    for row, obj in enumerate((Rosenbrock(), Himmelblau())):
+    for row, obj in enumerate((Rosenbrock(), Himmelblau(), Rastrigin())):
         grid = _grid(obj)
         cells = [(Newton(hessian=obj.hess), "Ньютон (аналит. H)"),
                  (Newton(hessian=obj.hess_numeric), "Ньютон (числ. H)"),
