@@ -392,7 +392,7 @@ class SearchableModelMixin:
                 )
 
             # Отсечение (pruning) неудачных испытаний по мере прохождения фолдов
-            trial.report(np.mean(fold_val_losses), step=fold)
+            trial.report(float(np.mean(fold_val_losses, keepdims=False)), step=fold)
             if trial.should_prune():
                 raise optuna.exceptions.TrialPruned()
 
@@ -401,13 +401,13 @@ class SearchableModelMixin:
             trial.set_user_attr(attr_name, attr_value)
         trial.set_user_attr("fold_train_losses", fold_train_losses)
         trial.set_user_attr("fold_val_losses", fold_val_losses)
-        trial.set_user_attr("mean_train_loss", float(np.mean(fold_train_losses)))
+        trial.set_user_attr("mean_train_loss", float(np.mean(fold_train_losses, keepdims=False)))
         if fold_test_losses:
             trial.set_user_attr("fold_test_losses", fold_test_losses)
-            trial.set_user_attr("mean_test_loss", float(np.mean(fold_test_losses)))
+            trial.set_user_attr("mean_test_loss", float(np.mean(fold_test_losses, keepdims=False)))
 
         mean_test = (
-            f" mean_test_loss={np.mean(fold_test_losses):.4f}"
+            f" mean_test_loss={np.mean(fold_test_losses, keepdims=False):.4f}"
             if fold_test_losses
             else ""
         )
@@ -415,13 +415,13 @@ class SearchableModelMixin:
             "Trial %d finished: params=%s | mean_train_loss=%.4f mean_val_loss=%.4f%s",
             trial.number,
             trial.params,
-            np.mean(fold_train_losses),
-            np.mean(fold_val_losses),
+            np.mean(fold_train_losses, keepdims=False),
+            np.mean(fold_val_losses, keepdims=False),
             mean_test,
         )
 
         # Целевая метрика — средний лосс на валидационных фолдах (тест не используется)
-        return float(np.mean(fold_val_losses))
+        return float(np.mean(fold_val_losses, keepdims=False))
 
     @classmethod
     def _log_best_trial(cls, study: optuna.Study, logger: logging.Logger) -> None:
@@ -1190,3 +1190,9 @@ class ViTModel(SearchableModelMixin, nn.Module):
     @classmethod
     def _trial_user_attrs(cls, params: dict) -> dict:
         return {"mlp_dim": params["embed_dim"] * params["mlp_ratio"]}
+
+class PINNModel(SearchableModelMixin, nn.Module):
+    def  __init__(
+        self,
+        
+    ):
