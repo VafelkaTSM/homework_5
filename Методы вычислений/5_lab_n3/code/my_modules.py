@@ -4,7 +4,7 @@ import logging
 import random
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import ClassVar, Literal, Protocol
+from typing import ClassVar, Literal, Protocol, cast
 
 import numpy as np
 import optuna
@@ -12,6 +12,7 @@ import torch
 from torch import nn, optim
 from torch.utils.data import DataLoader, TensorDataset
 
+EPS = 1e-8
 
 class TensorClassificationDataset(Protocol):
     """Датасет с тензорными картинками и метками, как torchvision MNIST."""
@@ -1191,8 +1192,171 @@ class ViTModel(SearchableModelMixin, nn.Module):
     def _trial_user_attrs(cls, params: dict) -> dict:
         return {"mlp_dim": params["embed_dim"] * params["mlp_ratio"]}
 
-class PINNModel(SearchableModelMixin, nn.Module):
-    def  __init__(
+class PINNModel(nn.Module):
+    centers: torch.Tensor
+    scales: torch.Tensor
+
+    def __init__(
         self,
-        
+        in_ranges: list[tuple[float, float]],
+        out_size: int,
+        hidden_sizes: list[int],
+        activation_function: Literal["tahn", "SiLU", "GELU", "sin"],
     ):
+        super().__init__()
+
+        self.in_size = len(in_ranges)
+        self.n_layers = len(hidden_sizes)
+
+        centers = torch.zeros(self.in_size)
+        scales = torch.zeros(self.in_size)
+        for i in range(self.in_size):
+            r = (in_ranges[i][1] - in_ranges[i][0]) / 2
+            if r <= 0:
+                raise ValueError("negative range in in_ranges")
+            centers[i] = in_ranges[i][0] + r
+            scales[i] = r
+
+        self.register_buffer("centers", centers)
+        self.register_buffer("scales", scales)
+
+        self.sequential = nn.Sequential()
+        self.sequential.append(nn.Linear(self.in_size, hidden_sizes[0]))
+        self.sequential.append(self.__get_activation(activation_function))
+        for i in range(self.n_layers - 1):
+            self.sequential.append(nn.Linear(hidden_sizes[i], hidden_sizes[i + 1]))
+            self.sequential.append(self.__get_activation(activation_function))
+        self.sequential.append(nn.Linear(hidden_sizes[-1], out_size))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        norm = (x - self.centers) / self.scales
+        return self.sequential(norm) 
+
+    def __get_activation(self, activation_name: Literal["tahn", "SiLU", "GELU", "sin"]) -> nn.Tanh | nn.SiLU | nn.GELU | Sin:
+        match activation_name:
+            case "tahn":
+                return nn.Tanh()
+            case "SiLU":
+                return nn.SiLU()
+            case "GELU":
+                return nn.GELU()
+            case "sin":
+                return Sin()
+            case _:
+                raise ValueError(f"Unknown activation function: {activation_function}")
+
+class Criterion1(nn.Module):
+    def __init__(self, model:nn.Module):
+        super().__init__()
+
+        self.model = model
+        self.inert_k_ic = 0
+        self.inert_k_bc_0 = 0
+        self.inert_k_bc_1 = 0
+
+    def forward(self, inp:torch.Tensor, out:torch.Tensor):
+        ALPHA = 0.1
+
+        # 2. Дифференцируем по всему self.inp с create_graph=True и grad_outputs
+        grads = torch.autograd.grad(
+            out,
+            inp,
+            grad_outputs=torch.ones_like(out),
+            retain_graph=True,
+            create_graph=True,  # Обязательно True для обучения весов!
+        )[0]
+
+        grad_x = grads[:, 0:1]
+        grad_t = grads[:, 1:2]
+
+        second_grad_x = torch.autograd.grad(
+            grad_x, 
+            inp, 
+            grad_outputs=torch.ones_like(grad_x),
+            retain_graph=True, 
+            create_graph=True
+        )[0][:, 0:1]
+
+        # 3. Используем stack вместо cat для 1D-тензоров
+        zeros = torch.zeros_like(inp[:, 0])
+        ones = torch.ones_like(inp[:, 0])
+
+        _x_0 = torch.stack((inp[:, 0], zeros), dim=1)
+        bounder_x_0 = self.model(_x_0)
+
+        # 4. Включаем requires_grad для граничных точек
+        _0_t = torch.stack((zeros, inp[:, 1]), dim=1).requires_grad_(True)
+        out_0_t = self.model(_0_t)
+        bounder_grad_0_t = torch.autograd.grad(
+            out_0_t,
+            _0_t,
+            grad_outputs=torch.ones_like(out_0_t),
+            retain_graph=True,
+            create_graph=True,  # Обязательно True!
+        )[0][:, 0:1]  # Берем производную именно по x (нулевой столбец)
+
+        _1_t = torch.stack((ones, inp[:, 1]), dim=1).requires_grad_(True)
+        out_1_t = self.model(_1_t)
+        bounder_grad_1_t = torch.autograd.grad(
+            out_1_t,
+            _1_t,
+            grad_outputs=torch.ones_like(out_1_t),
+            retain_graph=True,
+            create_graph=True,  # Обязательно True!
+        )[0][:, 0:1]
+
+        # 5. Вычисляем невязки (следим за совпадением размерностей)
+        pde = torch.flatten(grad_t - second_grad_x).pow(2).sum()
+        ic = torch.flatten(bounder_x_0 - torch.sin(inp[:, 0:1])).pow(2).sum()
+        bc_0 = torch.flatten(bounder_grad_0_t).pow(2).sum()
+        bc_1 = torch.flatten(bounder_grad_1_t).pow(2).sum()
+
+        trainable_params = [p for p in self.model.parameters() if p.requires_grad]
+        grad_pde = torch.autograd.grad(
+            pde,
+            trainable_params,
+            retain_graph=True,
+        )
+        grad_pde_norm = 0
+        for t in grad_pde:
+            grad_pde_norm += t.flatten().pow(2).sum().item()
+
+        grad_ic = torch.autograd.grad(
+            ic,
+            trainable_params,
+            retain_graph=True,
+        )
+        grad_ic_norm = 0
+        for t in grad_ic:
+            grad_ic_norm += t.flatten().pow(2).sum().item()
+        k_ic = grad_pde_norm / (grad_ic_norm + EPS)
+        self.inert_k_ic = (1 - ALPHA)*self.inert_k_ic + ALPHA*k_ic
+
+        grad_bc_0 = torch.autograd.grad(
+            bc_0,
+            trainable_params,
+            retain_graph=True,
+        )
+        grad_bc_0_norm = 0
+        for t in grad_bc_0:
+            grad_bc_0_norm += t.flatten().pow(2).sum().item()
+        k_bc_0 = grad_pde_norm / (grad_bc_0_norm + EPS)
+        self.inert_k_bc_0 = (1 - ALPHA)*self.inert_k_bc_0 + ALPHA*k_bc_0 
+
+        grad_bc_1 = torch.autograd.grad(
+            bc_1,
+            trainable_params,
+            retain_graph=True,
+        )
+        grad_bc_1_norm = 0
+        for t in grad_bc_1:
+            grad_bc_1_norm += t.flatten().pow(2).sum().item()
+        k_bc_1 = grad_pde_norm / (grad_bc_1_norm + EPS)
+        self.inert_k_bc_1 = (1 - ALPHA)*self.inert_k_bc_1 + ALPHA*k_bc_1
+
+        return pde + self.inert_k_ic*ic + self.inert_k_bc_0*bc_0 + self.inert_k_bc_1*bc_1
+        
+
+class Sin(nn.Module):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.sin(x)
