@@ -1,7 +1,7 @@
 namespace ThermConductSim;
 
 /// <summary>
-/// Параметры одного шага по времени: всё, что методу подсчёта теплопередачи нужно
+/// Параметры одного шага по времени: всё, что явной схеме FTCS нужно
 /// знать про текущий шаг. Структура собирается один раз на расчёт и передаётся
 /// в каждый вызов метода по ссылке (<c>in</c>) — без копирования в горячем цикле.
 /// </summary>
@@ -37,25 +37,13 @@ public readonly struct CellStepContext
 }
 
 /// <summary>
-/// Метод подсчёта теплопередачи: один шаг по времени для одной ячейки.
-/// Метод выбирается ключом из conditions.json и копируется в каждую ячейку
-/// (словарь <see cref="ThermalFunctions.CellUpdateMethods"/>).
-/// </summary>
-/// <param name="cell">Ячейка, чью температуру нужно пересчитать (меняется прямо в делегате).</param>
-/// <param name="step">Параметры шага: Δt, a и шаги сетки по осям.</param>
-/// <param name="stepIndex">Номер шага с нуля в текущем расчёте (многошаговые методы используют его для разгона).</param>
-/// <returns>Приращение температуры ячейки на этом шаге, К.</returns>
-public delegate double CellUpdateDelegate(Cell cell, in CellStepContext step, int stepIndex);
-
-/// <summary>
 /// Начальное распределение температуры: функция координат центра ячейки, м (результат — К).
 /// Выбирается ключом из conditions.json (словарь <see cref="ThermalFunctions.InitialTemperatures"/>).
 /// </summary>
 public delegate double InitialTemperatureDelegate(double x, double y, double z);
 
 /// <summary>
-/// Ячейка сетки: хранит свою настоящую температуру, температуру с предыдущего шага
-/// (для многошаговых методов) и шесть ограничивающих её граней.
+/// Ячейка сетки: хранит свою настоящую температуру и шесть ограничивающих её граней.
 /// Грани лежат отдельными полями, а не в массиве: в горячем цикле это прямая
 /// загрузка поля по фиксированному смещению — без промежуточного объекта, без проверки
 /// границ и без индексной арифметики. Имена полей повторяют роли, которые знает
@@ -65,16 +53,6 @@ public class Cell
 {
     /// <summary>Температура в центре ячейки, К.</summary>
     public double Temp;
-
-    /// <summary>Температура на предыдущем шаге по времени, К (используется многошаговыми методами).</summary>
-    public double PrevTemp;
-
-    /// <summary>
-    /// Метод подсчёта теплопередачи — копия делегата из словаря ThermalFunctions.CellUpdateMethods
-    /// по ключу из conditions.json. Сетка присваивает его каждой ячейке при создании.
-    /// </summary>
-    public CellUpdateDelegate UpdateMethod { get; set; } =
-        ThermalFunctions.CellUpdateMethods["explicit"];
 
     /// <summary>
     /// Грань со стороны «past» по оси X (−нормаль). У ячейки x = 0 это внешняя грань куба,
@@ -105,18 +83,27 @@ public class Cell
     public Cell(double temp = 0.0)
     {
         Temp = temp;
-        PrevTemp = temp;
     }
 
     /// <summary>
-    /// Один шаг по времени для ячейки: работу делает делегат <see cref="UpdateMethod"/>
-    /// (метод подсчёта теплопередачи выбирается ключом из conditions.json).
+    /// Один шаг по времени для ячейки — явная схема FTCS:
+    /// ΔT = a·Δt · [(SecDerT_x_next − SecDerT_x_past) + (SecDerT_y_next − SecDerT_y_past)
+    /// + (SecDerT_z_next − SecDerT_z_past)].
+    /// Грани считаются по температурам предыдущего шага, поэтому обход ячеек
+    /// не зависит от порядка и схема остаётся явной.
     /// </summary>
     /// <param name="step">Параметры шага: Δt, a и шаги сетки по осям.</param>
-    /// <param name="stepIndex">Номер шага с нуля в текущем расчёте.</param>
     /// <returns>Приращение температуры на этом шаге, К.</returns>
-    public double UpdateT(in CellStepContext step, int stepIndex) =>
-        UpdateMethod(this, in step, stepIndex);
+    public double UpdateT(in CellStepContext step)
+    {
+        double sumSecDer = (XNext.SecDerT - XPast.SecDerT)
+                         + (YNext.SecDerT - YPast.SecDerT)
+                         + (ZNext.SecDerT - ZPast.SecDerT);
+
+        double deltaTemp = step.ADt * sumSecDer;
+        Temp += deltaTemp;
+        return deltaTemp;
+    }
 }
 
 /// <summary>
@@ -243,7 +230,7 @@ public delegate void CalcUpdateHandler(Mesh mesh, int iteration, double time, do
 /// Куб из ячеек с гранями (ячейки — центры, грани — плоскости между ними).
 /// Начальные и граничные условия задаются один раз при создании сетки: поле температур
 /// массивом [X, Y, Z], шесть плоскостей граничных условий (1–3-го рода, константы или
-/// функции времени), шаги сетки по осям, метод подсчёта теплопередачи — делегатом.
+/// функции времени) и шаги сетки по осям. Шаг по времени считается явной схемой FTCS.
 /// </summary>
 public class Mesh
 {
@@ -316,14 +303,12 @@ public class Mesh
     /// <param name="cellSizeX">Шаг сетки по оси X, м.</param>
     /// <param name="cellSizeY">Шаг сетки по оси Y, м.</param>
     /// <param name="cellSizeZ">Шаг сетки по оси Z, м.</param>
-    /// <param name="updateMethod">Метод подсчёта теплопередачи: копируется в каждую ячейку.</param>
     /// <param name="thermalConductivity">Теплопроводность материала λ, Вт/(м·К), для ГУ 2-го и 3-го рода.</param>
     public Mesh(double[,,] initTemp,
         BoundaryCondition[,] xPast, BoundaryCondition[,] xNext,
         BoundaryCondition[,] yPast, BoundaryCondition[,] yNext,
         BoundaryCondition[,] zPast, BoundaryCondition[,] zNext,
         double cellSizeX, double cellSizeY, double cellSizeZ,
-        CellUpdateDelegate updateMethod,
         double thermalConductivity = DefaultThermalConductivity)
     {
         if (initTemp == null)
@@ -342,10 +327,6 @@ public class Mesh
         if (!(cellSizeX > 0.0) || !(cellSizeY > 0.0) || !(cellSizeZ > 0.0))
         {
             throw new ArgumentOutOfRangeException(nameof(cellSizeX), "все шаги сетки должны быть > 0");
-        }
-        if (updateMethod == null)
-        {
-            throw new ArgumentNullException(nameof(updateMethod));
         }
         if (!(thermalConductivity > 0.0))
         {
@@ -371,7 +352,7 @@ public class Mesh
 
         // Ячейки создаются первыми: грань хранит ссылки на своих соседей
         // (Face.PastCell / Face.NextCell), поэтому её можно создать только после ячеек.
-        CreateCells(initTemp, updateMethod);
+        CreateCells(initTemp);
         CreateFaces(xPast, xNext, yPast, yNext, zPast, zNext);
     }
 
@@ -492,12 +473,11 @@ public class Mesh
     }
 
     /// <summary>
-    /// Создание ячеек: температура из начального условия и копия метода подсчёта
-    /// теплопередачи (делегата из словаря по ключу из conditions.json).
+    /// Создание ячеек с температурами из начального условия.
     /// Грани вписывает CreateFaces — грань ссылается на соседние ячейки,
     /// поэтому ячейки должны существовать раньше граней.
     /// </summary>
-    private void CreateCells(double[,,] initTemp, CellUpdateDelegate updateMethod)
+    private void CreateCells(double[,,] initTemp)
     {
         for (int x = 0; x < _nx; x++)
         {
@@ -505,7 +485,7 @@ public class Mesh
             {
                 for (int z = 0; z < _nz; z++)
                 {
-                    _cellList[x, y, z] = new Cell(initTemp[x, y, z]) { UpdateMethod = updateMethod };
+                    _cellList[x, y, z] = new Cell(initTemp[x, y, z]);
                 }
             }
         }
@@ -530,7 +510,6 @@ public class Mesh
                 for (int z = 0; z < _nz; z++)
                 {
                     _cellList[x, y, z].Temp = temp[x, y, z];
-                    _cellList[x, y, z].PrevTemp = temp[x, y, z];
                 }
             }
         }
@@ -554,10 +533,10 @@ public class Mesh
     }
 
     /// <summary>
-    /// Запуск расчёта: температуры ячеек на каждом шаге пересчитываются методом подсчёта
-    /// теплопередачи (делегатом из conditions.json) по вторым производным на гранях,
-    /// после чего грани обновляются по новым температурам. Граничные условия
-    /// перевычисляются каждый шаг по текущему времени, поэтому могут зависеть от времени.
+    /// Запуск расчёта: температуры ячеек на каждом шаге пересчитываются явной схемой
+    /// FTCS по вторым производным на гранях, после чего грани обновляются по новым
+    /// температурам. Граничные условия перевычисляются каждый шаг по текущему времени,
+    /// поэтому могут зависеть от времени.
     /// </summary>
     /// <param name="numberIter">Количество итераций (шагов по времени).</param>
     /// <param name="deltaTime">Шаг по времени одной итерации, с.</param>
@@ -614,7 +593,7 @@ public class Mesh
 
             // Ячейки считаются по граням состояния iteration − 1 (схема остаётся явной:
             // SecDerT граней за время обхода ячеек не меняются).
-            UpdateCells(step, iteration - 1);
+            UpdateCells(step);
 
             Time = iteration * deltaTime;
             Iteration = iteration;
@@ -653,12 +632,12 @@ public class Mesh
         }
     }
 
-    /// <summary>Обновление температур всех ячеек выбранным методом (по SecDerT своих граней).</summary>
-    private void UpdateCells(in CellStepContext step, int stepIndex)
+    /// <summary>Обновление температур всех ячеек явной схемой FTCS (по SecDerT своих граней).</summary>
+    private void UpdateCells(in CellStepContext step)
     {
         foreach (Cell cell in _cellList)
         {
-            cell.UpdateT(step, stepIndex);
+            cell.UpdateT(step);
         }
     }
 

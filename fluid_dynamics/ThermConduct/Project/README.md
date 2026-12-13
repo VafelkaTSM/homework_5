@@ -6,9 +6,9 @@
 температуры по осям `Σ∇²T` (центральные разности второго порядка) по итерациям.
 
 Все условия эксперимента задаются **одним** JSON-файлом `conditions.json` (загрузчик —
-`MeshConditions.cs`): сетка (число ячеек и линейные размеры в метрах), метод расчёта,
-начальное поле и граничные условия **1–3-го рода** — константами или функциями.
-Сами функции и методы хранятся в словарях `ThermalFunctions.cs` и в JSON передаются
+`MeshConditions.cs`): сетка (число ячеек и линейные размеры в метрах), начальное поле
+и граничные условия **1–3-го рода** — константами или функциями. Расчёт ведётся явной
+схемой FTCS. Сами функции хранятся в словарях `ThermalFunctions.cs` и в JSON передаются
 **по ключу** — чтобы добавить свою функцию, достаточно дописать её в словарь.
 
 ---
@@ -48,11 +48,8 @@ SecDerT = (T_{i+1} − T_i) / h²        // h — шаг сетки по оси 
 
 ### Шаг по времени
 
-Температура каждой ячейки за один шаг пересчитывается методом подсчёта теплопередачи —
-делегатом `CellUpdateDelegate` из словаря `ThermalFunctions.CellUpdateMethods`
-(ключ задаётся в conditions.json, делегат копируется в каждую ячейку):
-
-* **"explicit"** — явная схема FTCS (одношаговая):
+Температура каждой ячейки за один шаг пересчитывается явной одношаговой схемой FTCS
+(центральные разности второго порядка по пространству):
 
 ```
 ΔT = a·Δt · [ (SecDerT_x_next − SecDerT_x_past)
@@ -64,10 +61,7 @@ T_new = T + ΔT
 
 Условие устойчивости: `a·Δt·(1/hx² + 1/hy² + 1/hz²) ≤ 1/2` (равномерная сетка —
 число Куранта `C = a·Δt/h² ≤ 1/6`; интерфейс предупреждает, но не блокирует расчёт).
-
-* **"dufort-frankel"** — трёхслойная явная схема Дюфорта–Франкела: устойчива при любом
-  шаге по времени (в обмен на точность); использует `Cell.PrevTemp`, первый шаг каждого
-  расчёта — разгонный явный.
+Это единственная схема проекта: выбор метода в `conditions.json` не предусмотрен.
 
 ### Граничные условия 1–3-го рода
 
@@ -128,12 +122,12 @@ dotnet run
 | Файл | Строк | Назначение |
 |---|---:|---|
 | `Program.cs` | 103 | точка входа: условия из conditions.json → объект сетки → окно → запуск расчёта с делегатом в интерфейс |
-| `MeshConditions.cs` | 684 | чтение conditions.json (сетка, метод, начальные и граничные условия), `CreateMesh()` (namespace `Program`) |
-| `ThermConductSim.cs` | 715 | расчётное ядро: `Cell`, `Face`, `Mesh`, `BoundaryKind`+`BoundaryCondition` рядом, делегаты, `CellStepContext` (namespace `ThermConductSim`) |
-| `ThermalFunctions.cs` | 156 | библиотека функций и методов: словари `BoundaryConditions`, `InitialTemperatures`, `CellUpdateMethods` — вызов по ключу (namespace `ThermConductSim`) |
+| `MeshConditions.cs` | 652 | чтение conditions.json (сетка, начальные и граничные условия), `CreateMesh()` (namespace `Program`) |
+| `ThermConductSim.cs` | 694 | расчётное ядро: `Cell`, `Face`, `Mesh`, `BoundaryKind`+`BoundaryCondition` рядом, делегаты, `CellStepContext` (namespace `ThermConductSim`) |
+| `ThermalFunctions.cs` | 79 | библиотека функций условий: словари `BoundaryConditions`, `InitialTemperatures` — вызов по ключу (namespace `ThermConductSim`) |
 | `BoundaryCondition.cs` | 103 | ГУ 1–3-го рода: вид, функции времени, температура стенки (namespace `ThermConductSim`) |
 | `ThermSliceViewer.cs` | 993 | только интерфейс: `MainWindow`, `LaplaceSumChart`, `App`, `CalcSettings` (namespace `ThermSliceViewer`) |
-| `conditions.json` | 84 | единый файл условий: сетка, метод, начальное поле, граничные условия |
+| `conditions.json` | 58 | единый файл условий: сетка, начальное поле, граничные условия |
 | `ThermConduct.csproj` | — | целевая платформа, ссылки на Avalonia, копирование conditions.json в каталог сборки |
 
 Зависимость односторонняя: `Program` → {`ThermConductSim`, `ThermSliceViewer`},
@@ -144,24 +138,22 @@ dotnet run
 
 ## 4. Расчётное ядро — `namespace ThermConductSim`
 
-### 4.1 Функции и методы — `ThermalFunctions`
+### 4.1 Функции условий — `ThermalFunctions`
 
-Все функции условий эксперимента хранятся в словарях и вызываются (копируются)
+Все функции условий эксперимента хранятся в словарях и вызываются
 по строковому ключу, который задаётся в `conditions.json`:
 
 | Словарь | Тип значения | Ключ в json | Назначение |
 |---|---|---|---|
 | `BoundaryConditions` | `Func<double, double>` | поля ГУ | значение ГУ от времени, с: температура стенки/среды, К, поток, Вт/м², α, Вт/(м²·К) |
 | `InitialTemperatures` | `InitialTemperatureDelegate` | `initial.function` | начальная температура `T(x, y, z)` от координат центра ячейки, м |
-| `CellUpdateMethods` | `CellUpdateDelegate` | `method` | метод подсчёта теплопередачи: один шаг по времени для ячейки |
 
 Неизвестный ключ — `InvalidDataException` со списком доступных ключей. Константное ГУ —
 частный случай: функция, возвращающая одно число (загрузчик оборачивает сам).
 
-Делегаты (в `ThermConductSim.cs`):
+Делегат начального распределения (в `ThermConductSim.cs`):
 
 ```csharp
-public delegate double CellUpdateDelegate(Cell cell, in CellStepContext step, int stepIndex);
 public delegate double InitialTemperatureDelegate(double x, double y, double z);
 ```
 
@@ -184,34 +176,30 @@ public delegate double InitialTemperatureDelegate(double x, double y, double z);
 
 ### 4.3 `Cell` — ячейка сетки
 
-Хранит **только** свою температуру, температуру с предыдущего шага (для
-многошаговых методов) и шесть ограничивающих её граней; `C`, `h`, `Δt` внутрь не
-копируются — методам они передаются через `CellStepContext`.
+Хранит **только** свою температуру и шесть ограничивающих её граней; `C`, `h`, `Δt`
+внутрь не копируются — они передаются через `CellStepContext`.
 
 | Член | Тип | Назначение |
 |---|---|---|
 | `Temp` | `public double` | температура в центре ячейки, К |
-| `PrevTemp` | `public double` | температура с предыдущего шага, К (Дюфорт–Франкел) |
-| `UpdateMethod` | `public CellUpdateDelegate { get; set; }` | **копия метода подсчёта теплопередачи из словаря по ключу из json**; сетка присваивает её каждой ячейке |
 | `XPast` | `public Face { get; internal set; }` | грань со стороны −X; у ячейки `x = 0` — внешняя грань куба |
 | `XNext` | `public Face { get; internal set; }` | грань со стороны +X; у ячейки `x = X−1` — внешняя |
 | `YPast`, `YNext` | `public Face { get; internal set; }` | то же по оси Y |
 | `ZPast`, `ZNext` | `public Face { get; internal set; }` | то же по оси Z |
 | `Cell(double temp = 0.0)` | конструктор | создаёт ячейку с температурой; грани вписывает сетка |
-| `UpdateT(in CellStepContext, int stepIndex)` | `public double` | один шаг по времени через делегат `UpdateMethod`; возвращает приращение `ΔT` |
+| `UpdateT(in CellStepContext)` | `public double` | один шаг по времени по явной схеме FTCS; возвращает приращение `ΔT` |
 
 Грани — **отдельные поля, а не массив** (та же логика, что `Face.PastCell`/`Face.NextCell`):
 
 * ссылки лежат прямо в объекте ячейки, поэтому нет ни второго объекта `Face[6]`, ни его
   заголовка: на `32³` это на **2,5 МБ и 32 768 объектов меньше**, чем с массивом граней
-  (измерено при первой версии; с тех пор у `Cell` добавились только `PrevTemp` и ссылка
-  на метод расчёта);
+  (измерено при первой версии; текущая ячейка хранит только температуру и ссылки на грани);
 * в горячем цикле обращение к грани — прямая загрузка поля по фиксированному
   смещению: не нужно вычислять индекс `2*axis + …` и проверять границу массива;
 * имена полей несут смысл («past»/«next» и ось), а не индекс — перепутать грань сложно;
 * `internal set` — записывать грани может только ядро (`Mesh.CreateFaces`), снаружи набор
   граней неизменяем. Ячейка остаётся «глупой»: она только читает `SecDerT` своих граней
-  и отдаёт себя делегату `UpdateMethod`.
+  и пересчитывает температуру по FTCS.
 
 ### 4.4 `Face` — грань между двумя центрами ячеек
 
@@ -298,7 +286,6 @@ public Mesh(double[,,] initTemp,
             BoundaryCondition[,] yPast, BoundaryCondition[,] yNext,
             BoundaryCondition[,] zPast, BoundaryCondition[,] zNext,
             double cellSizeX, double cellSizeY, double cellSizeZ,
-            CellUpdateDelegate updateMethod,
             double thermalConductivity = DefaultThermalConductivity)
 ```
 
@@ -312,17 +299,16 @@ public Mesh(double[,,] initTemp,
 | `zPast` | `[X, Y]` | ГУ грани `z = min` |
 | `zNext` | `[X, Y]` | ГУ грани `z = max` |
 | `cellSizeX/Y/Z` | — | шаги сетки по осям, м; должны быть `> 0` |
-| `updateMethod` | — | метод подсчёта теплопередачи: **копируется в каждую ячейку** |
 | `thermalConductivity` | — | λ, Вт/(м·К); должна быть `> 0` |
 
 Размеры сетки берутся из `initTemp`, размерности всех шести плоскостей ГУ проверяются.
-Исключения: `ArgumentNullException` (массив/делегат `null`),
+Исключения: `ArgumentNullException` (массив `null`),
 `ArgumentOutOfRangeException` (пустая сетка, неположительные шаги или λ),
 `ArgumentException` (несовпадение размерности).
 
 Внутри конструктор делает две вещи (именно в таком порядке):
 
-1. создаёт ячейки (`CreateCells`) — температура и копия `updateMethod` в каждую ячейку;
+1. создаёт ячейки (`CreateCells`) — температура в каждую ячейку;
 2. создаёт грани (`CreateFaces`) — каждая грань получает ссылки на соседние ячейки
    (у шести внешних плоскостей одна из ссылок `null`, а вместо неё — `BoundaryCondition`
    из соответствующей плоскости) и записывается в поля `XNext`/`XPast`, `YNext`/`YPast`
@@ -337,7 +323,7 @@ public Mesh(double[,,] initTemp,
 | Метод | Что делает |
 |---|---|
 | `int[] Shape()` | размеры сетки `{X, Y, Z}` (новый массив — можно менять свободно) |
-| `void SetTemps(double[,,] temp)` | присвоить новые температуры всем ячейкам (кнопка «Сброс»); размерность проверяется, `PrevTemp` синхронизируется, ГУ не меняются |
+| `void SetTemps(double[,,] temp)` | присвоить новые температуры всем ячейкам (кнопка «Сброс»); размерность проверяется, ГУ не меняются |
 | `double[,,] TempSnapshot()` | копия температур всех ячеек — безопасно передавать в другой поток |
 | `void StartCalc(int numberIter, double deltaTime, double thermalDiffusivity, CalcUpdateHandler? updateHandler, int updatePeriod)` | выполнить расчёт (см. 4.7); `updateHandler` может быть `null` |
 | `void StopCalc()` | попросить остановиться; безопасно из другого потока (кнопка «Остановить») |
@@ -350,11 +336,11 @@ public Mesh(double[,,] initTemp,
 
 | Метод | Что делает |
 |---|---|
-| `CreateCells(initTemp, updateMethod)` | создаёт ячейки — температура и копия метода расчёта |
+| `CreateCells(initTemp)` | создаёт ячейки с температурами из начального условия |
 | `CreateFaces(xPast, …, zNext)` | создаёт грани со ссылками на соседние ячейки; у внешних плоскостей вместо одной из ячеек — ГУ |
 | `CreateFace(pastCell, nextCell, boundary, cellSize, axis)` | создаёт одну грань и присваивает её в поля ячеек по оси |
 | `UpdateFaces()` | пересчитывает `SecDerT` на всех гранях по текущему времени и λ |
-| `UpdateCells(in step, stepIndex)` | вызывает `Cell.UpdateT` у всех ячеек |
+| `UpdateCells(in step)` | вызывает `Cell.UpdateT` (явная схема FTCS) у всех ячеек |
 | `SumLaplacian()` | сумма по ячейкам сумм вторых производных по осям `(SecDerT_next − SecDerT_past)` — отклонение от установившегося процесса, К/м² |
 | `CheckShape(BoundaryCondition[,] …)` / `CheckShape(double[,,] …)` | проверка размерности плоскостей ГУ и температур |
 
@@ -385,7 +371,7 @@ public Mesh(double[,,] initTemp,
    исходного поля вместе с его отклонением от установившегося процесса;
 4. цикл `iter = 1…numberIter`:
    1. если пришёл `StopCalc()` — выставить `WasStopped` и выйти из цикла;
-   2. `UpdateCells(step, iter − 1)` — метод подсчёта теплопередачи для всех ячеек
+   2. `UpdateCells(step)` — явная схема FTCS для всех ячеек
       (по `SecDerT` граней, посчитанным на предыдущем шаге);
    3. `Time = iter·Δt`, `Iteration = iter`;
    4. `UpdateFaces()` — вторые производные уже по новым температурам и текущему
@@ -394,11 +380,10 @@ public Mesh(double[,,] initTemp,
       `updateHandler` со значением `SumLaplacian()` этого состояния.
 
 Порядок «сначала все ячейки, потом все грани» важен: температуры ячеек читаются только
-методами подсчёта теплопередачи, а грани пересчитываются после того, как все ячейки
-обновлены, поэтому схема остаётся явной и не зависит от направления обхода. Число
-`UpdateFaces()` за расчёт то же, что в варианте «грани в начале шага», но `Σ∇²T`
-передаётся уже по тому состоянию, которое показывает интерфейс (отклонение «в данный
-момент»).
+явной схемой, а грани пересчитываются после того, как все ячейки обновлены, поэтому
+схема остаётся явной и не зависит от направления обхода. Число `UpdateFaces()` за расчёт
+то же, что в варианте «грани в начале шага», но `Σ∇²T` передаётся уже по тому состоянию,
+которое показывает интерфейс (отклонение «в данный момент»).
 
 ---
 
@@ -432,26 +417,23 @@ var coldYZ = Fill(ny, nz, BoundaryCondition.Dirichlet(t => 300 + 10 * t)); // �
 var insulXZ = Fill(nx, nz, BoundaryCondition.Neumann(_ => 0.0));     // y — теплоизоляция
 var airXY = Fill(nx, ny, BoundaryCondition.Robin(_ => 300.0, _ => 800.0)); // z — теплообмен с воздухом
 
-// 3. Метод расчёта — из словаря по ключу (как в conditions.json)
-CellUpdateDelegate method = ThermalFunctions.GetCellUpdateMethod("explicit");
-
-// 4. Сетка создаётся вместе с условиями, h = 0.001 м по всем осям
+// 3. Сетка создаётся вместе с условиями, h = 0.001 м по всем осям
 Mesh mesh = new(temps,
     xPast: hotYZ, xNext: coldYZ,
     yPast: insulXZ, yNext: insulXZ,
     zPast: airXY, zNext: airXY,
     cellSizeX: 0.001, cellSizeY: 0.001, cellSizeZ: 0.001,
-    updateMethod: method,
     thermalConductivity: 45.0);
 
-// 5. Расчёт: 1000 итераций, Δt = 1 с, a = 1.5e-5 м²/с, интерфейс — раз в 10 шагов
-mesh.StartCalc(1000, 1.0, 1.5e-5, (m, iter, time, laplacianSum) =>
+// 4. Расчёт: 1000 итераций, Δt = 1 с, a = 1.5e-7 м²/с (C = 0.15 при h = 1 мм),
+//    интерфейс — раз в 10 шагов. Явная схема требует C ≤ 1/6 на равномерной сетке.
+mesh.StartCalc(1000, 1.0, 1.5e-7, (m, iter, time, laplacianSum) =>
 {
     double[,,] slice = m.TempSnapshot();   // копия — можно отдавать в другой поток
     Console.WriteLine($"iter={iter} t={time} Σ∇²T={laplacianSum:E3}");
 }, updatePeriod: 10);
 
-// 6. Результат и повторный запуск
+// 5. Результат и повторный запуск
 double[,,] result = mesh.TempSnapshot();
 mesh.SetTemps(temps);                     // вернуть исходное поле
 ```
@@ -577,7 +559,6 @@ BuildAvaloniaApp(conditions, mesh).StartWithClassicDesktopLifetime(args);
 | `grid.size` | `[Lx, Ly, Lz]` — линейные размеры области по осям, м → `h = size/cells` |
 | `grid.cellSize` | альтернатива `size`: число (один шаг на все оси) или `[hx, hy, hz]`, м |
 | `thermalConductivity` | λ, Вт/(м·К), для ГУ 2-го и 3-го рода (по умолчанию `45`) |
-| `method` | ключ метода расчёта из `ThermalFunctions.CellUpdateMethods` (по умолчанию `"explicit"`) |
 | `initial.temperature` | одно число — **равномерное** начальное поле, К (по умолчанию `300`) |
 | `initial.function` | ключ начального распределения `T(x, y, z)` из `ThermalFunctions.InitialTemperatures` |
 | `initial.cells` | массив `[X][Y][Z]`: своя температура у каждой ячейки (заменяет `temperature`) |
@@ -603,7 +584,7 @@ BuildAvaloniaApp(conditions, mesh).StartWithClassicDesktopLifetime(args);
 * размерность `values`/`functions` — форма грани: x — `[Y][Z]`, y — `[X][Z]`, z — `[X][Y]`.
 
 Демонстрационные значения (см. `conditions.json`): сетка `16³`, область `16` мм
-(`h = 1` мм), начальное поле равномерное `300` К, `λ = 45` Вт/(м·К), метод `"explicit"`;
+(`h = 1` мм), начальное поле равномерное `300` К, `λ = 45` Вт/(м·К);
 грань `x = min` — циклическая функция времени (Дирихле `sin_pulse`: импульс `300…400` К,
 период `10` с), грань `x = max` — постоянный градиент температуры
 `∂T/∂x = −10` К/мм (Нейман, `q = λ·∂T/∂x = −450000` Вт/м²), грани `y` и `z` — нулевой
@@ -623,15 +604,14 @@ BuildAvaloniaApp(conditions, mesh).StartWithClassicDesktopLifetime(args);
    тогда как внутри — `O(h²)`.
 3. **Шаги сетки могут различаться по осям**; число Куранта в интерфейсе — одно, по
    наименьшему шагу.
-4. **Схема "explicit" явная**: при `a·Δt·(1/hx²+1/hy²+1/hz²) > 1/2` решение может
-   «разлететься» (интерфейс предупреждает, но не запрещает расчёт). Схема
-   "dufort-frankel" устойчива при любом шаге.
+4. **Схема явная (FTCS)**: при `a·Δt·(1/hx²+1/hy²+1/hz²) > 1/2` решение может
+   «разлететься» (интерфейс предупреждает, но не запрещает расчёт). Других схем
+   в проекте нет.
 5. **Память**: `X·Y·Z` ячеек + `(X+1)YZ + X(Y+1)Z + XY(Z+1)` граней; каждый вызов
    `TempSnapshot()` копирует весь массив температур (для `32³` это ~260 КБ).
    Промежуточных массивов нет: все связи — прямые ссылки в полях (`Cell.XNext`,
-   `Face.PastCell`). По сравнению с первой версией у `Cell` добавились `PrevTemp`
-   (8 Б) и ссылка на метод расчёта, у `Face` — ссылка на `BoundaryCondition` и шаг
-   своей оси: на `32³` добавка — порядка сотен килобайт, несмотря на миллион граней.
+   `Face.PastCell`). У `Face` — ссылка на `BoundaryCondition` и шаг своей оси:
+   на `32³` добавка — порядка сотен килобайт, несмотря на миллион граней.
 6. **Один расчёт за раз**: `StartCalc` синхронный и занимает вызвавший его поток,
    поэтому в UI он запускается через `Task.Run`.
 7. **Условия читаются из JSON** (`conditions.json`); результаты расчёта (срезы, график)

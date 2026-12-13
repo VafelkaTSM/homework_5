@@ -15,7 +15,6 @@ namespace Program;
 ///     // либо вместо size: "cellSize": 0.001 (один на все оси) или [hx, hy, hz] — по осям, м
 ///   },
 ///   "thermalConductivity": 45.0,     // λ, Вт/(м·К) — для ГУ 2-го и 3-го рода
-///   "method": "explicit",            // метод расчёта: ключ из ThermalFunctions.CellUpdateMethods
 ///   "initial": {                     // начальное условие (одно из):
 ///     "temperature": 300.0,          //   число — равномерное поле, К
 ///     // "function": "hot_center"    //   ключ из ThermalFunctions.InitialTemperatures
@@ -85,9 +84,6 @@ public sealed class MeshConditions
     /// <summary>Шаг сетки по оси Z, м.</summary>
     public double CellSizeZ { get; }
 
-    /// <summary>Метод подсчёта теплопередачи (делегат из словаря по ключу "method").</summary>
-    public CellUpdateDelegate UpdateMethod { get; }
-
     /// <summary>Теплопроводность материала λ, Вт/(м·К), для ГУ 2-го и 3-го рода.</summary>
     public double ThermalConductivity { get; }
 
@@ -96,7 +92,7 @@ public sealed class MeshConditions
         BoundaryCondition[,] yPast, BoundaryCondition[,] yNext,
         BoundaryCondition[,] zPast, BoundaryCondition[,] zNext,
         double cellSizeX, double cellSizeY, double cellSizeZ,
-        CellUpdateDelegate updateMethod, double thermalConductivity)
+        double thermalConductivity)
     {
         Initial = initial;
         XPast = xPast;
@@ -108,7 +104,6 @@ public sealed class MeshConditions
         CellSizeX = cellSizeX;
         CellSizeY = cellSizeY;
         CellSizeZ = cellSizeZ;
-        UpdateMethod = updateMethod;
         ThermalConductivity = thermalConductivity;
     }
 
@@ -121,7 +116,6 @@ public sealed class MeshConditions
         yPast: YPast, yNext: YNext,
         zPast: ZPast, zNext: ZNext,
         cellSizeX: CellSizeX, cellSizeY: CellSizeY, cellSizeZ: CellSizeZ,
-        updateMethod: UpdateMethod,
         thermalConductivity: ThermalConductivity);
 
     /// <summary>
@@ -203,8 +197,7 @@ public sealed class MeshConditions
         BoundaryCondition[,] zPast = ReadFace(boundaries, hasBoundaries, "zPast", nx, ny, file);
         BoundaryCondition[,] zNext = ReadFace(boundaries, hasBoundaries, "zNext", nx, ny, file);
 
-        // 5. Метод расчёта и теплопроводность материала.
-        CellUpdateDelegate method = ReadMethod(root, file);
+        // 5. Теплопроводность материала.
         double lambda = ReadNumber(root, "thermalConductivity", DefaultThermalConductivity, file);
         if (!(lambda > 0.0))
         {
@@ -213,7 +206,7 @@ public sealed class MeshConditions
 
         return new MeshConditions(initial,
             xPast, xNext, yPast, yNext, zPast, zNext,
-            hx, hy, hz, method, lambda);
+            hx, hy, hz, lambda);
     }
 
     // ---------- Начальное условие ----------
@@ -429,31 +422,6 @@ public sealed class MeshConditions
             }
         }
         return plane;
-    }
-
-    // ---------- Метод расчёта ----------
-
-    /// <summary>Метод подсчёта теплопередачи: ключ из словаря ThermalFunctions.CellUpdateMethods.</summary>
-    private static CellUpdateDelegate ReadMethod(JsonElement root, string file)
-    {
-        if (!TryGetProperty(root, "method", out JsonElement value) || value.ValueKind == JsonValueKind.Null)
-        {
-            return ThermalFunctions.GetCellUpdateMethod("explicit");
-        }
-        if (value.ValueKind != JsonValueKind.String)
-        {
-            throw new InvalidDataException(
-                $"{file}: \"method\" должно быть строкой — ключом из словаря ThermalFunctions.CellUpdateMethods");
-        }
-
-        try
-        {
-            return ThermalFunctions.GetCellUpdateMethod(value.GetString()!);
-        }
-        catch (InvalidDataException ex)
-        {
-            throw new InvalidDataException($"{file}: {ex.Message}", ex);
-        }
     }
 
     // ---------- Общие читатели значений ----------
