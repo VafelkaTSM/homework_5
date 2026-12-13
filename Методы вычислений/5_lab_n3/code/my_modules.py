@@ -1,18 +1,22 @@
 import copy
 import json
 import logging
+import math
 import random
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Literal, Protocol, cast
+from typing import ClassVar, Literal, Protocol, Self, cast
 
 import numpy as np
 import optuna
 import torch
 from torch import nn, optim
+from torch.quasirandom import SobolEngine
 from torch.utils.data import DataLoader, TensorDataset
 
 EPS = 1e-8
+
 
 class TensorClassificationDataset(Protocol):
     """Датасет с тензорными картинками и метками, как torchvision MNIST."""
@@ -254,7 +258,11 @@ def _setup_logger(
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)
     logger.propagate = False
-    logger.handlers.clear()  # при повторных вызовах не плодить хендлеры
+    # Закрываем старые хендлеры, чтобы не держать файлы открытыми
+    # (актуально на Windows) и не плодить обработчики при повторных вызовах.
+    for handler in logger.handlers:
+        handler.close()
+    logger.handlers.clear()
 
     formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
     file_handler = logging.FileHandler(log_path / filename, encoding="utf-8")
@@ -402,10 +410,14 @@ class SearchableModelMixin:
             trial.set_user_attr(attr_name, attr_value)
         trial.set_user_attr("fold_train_losses", fold_train_losses)
         trial.set_user_attr("fold_val_losses", fold_val_losses)
-        trial.set_user_attr("mean_train_loss", float(np.mean(fold_train_losses, keepdims=False)))
+        trial.set_user_attr(
+            "mean_train_loss", float(np.mean(fold_train_losses, keepdims=False))
+        )
         if fold_test_losses:
             trial.set_user_attr("fold_test_losses", fold_test_losses)
-            trial.set_user_attr("mean_test_loss", float(np.mean(fold_test_losses, keepdims=False)))
+            trial.set_user_attr(
+                "mean_test_loss", float(np.mean(fold_test_losses, keepdims=False))
+            )
 
         mean_test = (
             f" mean_test_loss={np.mean(fold_test_losses, keepdims=False):.4f}"
@@ -1192,7 +1204,241 @@ class ViTModel(SearchableModelMixin, nn.Module):
     def _trial_user_attrs(cls, params: dict) -> dict:
         return {"mlp_dim": params["embed_dim"] * params["mlp_ratio"]}
 
+
+PINNActivation = Literal["tanh", "SiLU", "GELU", "sin"]
+PINN_ACTIVATIONS: tuple[PINNActivation, ...] = ("tanh", "SiLU", "GELU", "sin")
+
+
+class Sin(nn.Module):
+    """Активация синусом (SIREN-подобная сеть)."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.sin(x)
+
+
+def get_pinn_activation(activation_function: PINNActivation) -> nn.Module:
+    """Слой активации PINN по его имени."""
+    match activation_function:
+        case "tanh":
+            return nn.Tanh()
+        case "SiLU":
+            return nn.SiLU()
+        case "GELU":
+            return nn.GELU()
+        case "sin":
+            return Sin()
+        case _:
+            raise ValueError(f"Unknown activation function: {activation_function}")
+
+
+PointGenerator = Callable[[int, torch.device], torch.Tensor]
+"""Генератор точек: (число точек, устройство) -> тензор (n_points, in_size)."""
+
+
+def make_sobol_generator(dim: int, seed: int) -> PointGenerator:
+    """Генератор точек из последовательности Соболя на [0, 1]^dim.
+
+    Последовательность состояний: каждый вызов продолжает предыдущий, что
+    даёт равномерное покрытие области без повторного сэмплирования.
+    """
+    engine = SobolEngine(dim, scramble=False, seed=seed)
+
+    def generate(n_points: int, device: torch.device) -> torch.Tensor:
+        return engine.draw(n_points).to(device=device, dtype=torch.float32)
+
+    return generate
+
+
+def make_grid_generator(dim: int) -> PointGenerator:
+    """Генератор n точек с одинаковым интервалом на [0, 1]^dim."""
+
+    def grid(n_points: int, device: torch.device) -> torch.Tensor:
+        if dim == 1:
+            return torch.linspace(0.0, 1.0, n_points, device=device).unsqueeze(1)
+        # Для 2D подбираем прямоугольную сетку n_x * n_t = n_points.
+        n_x = math.isqrt(n_points)
+        while n_points % n_x:
+            n_x -= 1
+        n_t = n_points // n_x
+        return torch.cartesian_prod(
+            torch.linspace(0.0, 1.0, n_x, device=device),
+            torch.linspace(0.0, 1.0, n_t, device=device),
+        )
+
+    return grid
+
+
+def add_fixed_coordinate(
+    generator: PointGenerator,
+    axis: int,
+    value: float,
+) -> PointGenerator:
+    """Добавляет к точкам генератора фиксированную координату axis = value.
+
+    Позволяет из генератора на [0, 1]^d получить условие на границе или в
+    начальный момент. Например, axis=1, value=0.0 — условие (x, 0),
+    axis=0, value=1.0 — условие (1, t).
+    """
+
+    def generate(n_points: int, device: torch.device) -> torch.Tensor:
+        points = generator(n_points, device)
+        fixed = torch.full(
+            (points.size(0), 1),
+            value,
+            dtype=points.dtype,
+            device=points.device,
+        )
+        return torch.cat((points[:, :axis], fixed, points[:, axis:]), dim=1)
+
+    return generate
+
+
+@dataclass(frozen=True)
+class PointCondition:
+    """Условие уравнения вместе с генераторами его точек.
+
+    Модель не знает, какое это условие (УрЧП, начальное, граничное, ...):
+    порядок условий задаёт критерий, который получает точки в том же порядке.
+
+    Атрибуты:
+        train — генератор точек обучения;
+        validation — генератор фиксированных точек валидации;
+        n_train — число точек условия на шаг обучения;
+        n_validation — число точек условия при валидации.
+    """
+
+    train: PointGenerator
+    validation: PointGenerator
+    n_train: int
+    n_validation: int
+
+    def sample_train(self, device: torch.device) -> torch.Tensor:
+        """Точки обучения с графом для autograd."""
+        return self.train(self.n_train, device).requires_grad_(True)
+
+    def sample_validation(self, device: torch.device) -> torch.Tensor:
+        """Фиксированные точки валидации без графа."""
+        return self.validation(self.n_validation, device).detach()
+
+
+class PINNCriterion(Protocol):
+    """Интерфейс функции потерь PINN.
+
+    Критерий полностью задаёт уравнение: получает пары (точки, выход модели)
+    в порядке списка conditions и возвращает взвешенную сумму невязок.
+    Модель передаётся в __call__, чтобы критерий мог, например, считать
+    нормы градиентов для адаптивных весов.
+    """
+
+    def reset(self) -> None:
+        """Сбрасывает накопленное состояние (например, адаптивные веса)."""
+
+    def __call__(
+        self,
+        input_output: list[tuple[torch.Tensor, torch.Tensor]],
+        *,
+        model: nn.Module,
+        update_weights: bool = True,
+    ) -> torch.Tensor:
+        """Лосс обучения; при update_weights=True допускается обновление весов."""
+        ...
+
+    def validation_loss(
+        self,
+        input_output: list[tuple[torch.Tensor, torch.Tensor]],
+    ) -> torch.Tensor:
+        """Лосс валидации с фиксированными весами."""
+        ...
+
+
+class _TrainingProgress:
+    """История лоссов и лучшая по валидации эпоха.
+
+    Хранит средний train_loss по окну из eval_every шагов, пересчитывает
+    val_loss на фиксированных точках и запоминает веса лучшей эпохи.
+    """
+
+    def __init__(
+        self,
+        model: nn.Module,
+        criterion: PINNCriterion,
+        validation_points: list[torch.Tensor],
+        min_delta: float,
+        logger: logging.Logger,
+    ):
+        self.model = model
+        self.criterion = criterion
+        self.validation_points = validation_points
+        self.min_delta = min_delta
+        self.logger = logger
+
+        self.history = {"step": [], "train_loss": [], "val_loss": [], "phase": []}
+        self.train_window: list[float] = []
+        self.global_step = 0
+
+        self.best_val_loss = self._validation_loss()
+        self.best_state = copy.deepcopy(model.state_dict())
+        self.best_step = 0
+        self.best_phase = "init"
+        self.logger.info("Начальный val_loss=%.6e", self.best_val_loss)
+
+    def _validation_loss(self) -> float:
+        """Лосс на фиксированных точках валидации."""
+        inputs = [
+            point.detach().clone().requires_grad_(True)
+            for point in self.validation_points
+        ]
+        input_output = [(point, self.model(point)) for point in inputs]
+        return float(self.criterion.validation_loss(input_output).detach())
+
+    def add_step(self, loss: float) -> None:
+        """Запоминает лосс шага для среднего по окну."""
+        self.train_window.append(loss)
+        self.global_step += 1
+
+    def record(self, phase: str) -> tuple[float, float, bool]:
+        """Пересчитывает val_loss, пишет историю и обновляет лучшие веса.
+
+        Возвращает (train_loss, val_loss, улучшился ли val_loss).
+        """
+        val_loss = self._validation_loss()
+        train_loss = float(np.mean(self.train_window))
+        self.train_window.clear()
+
+        self.history["step"].append(self.global_step)
+        self.history["train_loss"].append(train_loss)
+        self.history["val_loss"].append(val_loss)
+        self.history["phase"].append(phase)
+
+        improved = val_loss < self.best_val_loss - self.min_delta
+        if improved:
+            self.best_val_loss = val_loss
+            self.best_state = copy.deepcopy(self.model.state_dict())
+            self.best_step = self.global_step
+            self.best_phase = phase
+        return train_loss, val_loss, improved
+
+
 class PINNModel(nn.Module):
+    """Универсальная PINN-модель: сеть + цикл обучения Adam → L-BFGS.
+
+    Архитектура: модифицированный MLP с гейтингом — входной слой
+    in_size -> hidden_size, n_layers внутренних слоёв hidden_size -> hidden_size
+    и выходной слой hidden_size -> out_size. Размеры задаются при инициализации
+    (константы инициализации хранятся в обучающем скрипте).
+    Входные координаты нормируются на заданные диапазоны.
+
+    Уравнение модель не задаёт: все условия передаются в обучение —
+    объект лосса criterion и список PointCondition conditions. Критерий
+    получает точки в порядке conditions и сам определяет невязки и веса.
+    Подбирается только функция активации. Обучение идёт в два этапа:
+    Adam с ExponentialLR, затем L-BFGS. Результат — лучший по валидации шаг.
+    """
+
+    DEFAULT_PARAM_RANGES: ClassVar[dict] = {
+        "activation": PINN_ACTIVATIONS,
+    }
+
     centers: torch.Tensor
     scales: torch.Tensor
 
@@ -1200,13 +1446,18 @@ class PINNModel(nn.Module):
         self,
         in_ranges: list[tuple[float, float]],
         out_size: int,
-        hidden_sizes: list[int],
-        activation_function: Literal["tahn", "SiLU", "GELU", "sin"],
+        n_layers: int,
+        hidden_size: int,
+        activation_function: PINNActivation,
     ):
         super().__init__()
 
         self.in_size = len(in_ranges)
-        self.n_layers = len(hidden_sizes)
+        self.out_size = out_size
+        self.n_layers = n_layers
+        self.hidden_size = hidden_size
+        self.in_ranges = list(in_ranges)
+        self.activation_function = activation_function
 
         centers = torch.zeros(self.in_size)
         scales = torch.zeros(self.in_size)
@@ -1220,143 +1471,567 @@ class PINNModel(nn.Module):
         self.register_buffer("centers", centers)
         self.register_buffer("scales", scales)
 
-        self.sequential = nn.Sequential()
-        self.sequential.append(nn.Linear(self.in_size, hidden_sizes[0]))
-        self.sequential.append(self.__get_activation(activation_function))
-        for i in range(self.n_layers - 1):
-            self.sequential.append(nn.Linear(hidden_sizes[i], hidden_sizes[i + 1]))
-            self.sequential.append(self.__get_activation(activation_function))
-        self.sequential.append(nn.Linear(hidden_sizes[-1], out_size))
+        self.u_layer = nn.Linear(self.in_size, hidden_size)
+        self.v_layer = nn.Linear(self.in_size, hidden_size)
+        self.act = get_pinn_activation(activation_function)
+
+        self.in_layer = nn.Linear(self.in_size, hidden_size)
+        self.out_layer = nn.Linear(hidden_size, out_size)
+
+        self.layers = nn.ModuleList(
+            [nn.Linear(hidden_size, hidden_size) for _ in range(n_layers)]
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         norm = (x - self.centers) / self.scales
-        return self.sequential(norm) 
+        u = self.act(self.u_layer(norm))
+        v = self.act(self.v_layer(norm))
+        out = self.act(self.in_layer(norm))
+        out = out * u + (1 - out) * v
+        for layer in self.layers:
+            out = self.act(layer(out))
+            out = out * u + (1 - out) * v
+        return self.out_layer(out)
 
-    def __get_activation(self, activation_name: Literal["tahn", "SiLU", "GELU", "sin"]) -> nn.Tanh | nn.SiLU | nn.GELU | Sin:
-        match activation_name:
-            case "tahn":
-                return nn.Tanh()
-            case "SiLU":
-                return nn.SiLU()
-            case "GELU":
-                return nn.GELU()
-            case "sin":
-                return Sin()
-            case _:
-                raise ValueError(f"Unknown activation function: {activation_function}")
+    @classmethod
+    def _build_model(
+        cls,
+        *,
+        activation: PINNActivation,
+        in_ranges: Sequence[tuple[float, float]],
+        out_size: int,
+        n_layers: int,
+        hidden_size: int,
+        seed: int,
+        device: torch.device,
+    ) -> Self:
+        """Создаёт модель после фиксации seed для воспроизводимости."""
+        torch.manual_seed(seed)
+        if device.type == "cuda":
+            torch.cuda.manual_seed_all(seed)
+        return cls(
+            in_ranges=list(in_ranges),
+            out_size=out_size,
+            n_layers=n_layers,
+            hidden_size=hidden_size,
+            activation_function=activation,
+        ).to(device)
+
+    def fit(
+        self,
+        criterion: PINNCriterion,
+        conditions: Sequence[PointCondition],
+        *,
+        device: torch.device,
+        logger: logging.Logger,
+        max_adam_steps: int = 25000,
+        max_lbfgs_steps: int = 6000,
+        eval_every: int = 100,
+        adam_patience: int = 2000,
+        min_delta: float = 1e-6,
+        adam_lr: float = 1e-3,
+        adam_gamma: float = 0.9999,
+        lbfgs_lr: float = 1.0,
+        lbfgs_history_size: int = 50,
+    ) -> dict:
+        """Обучает модель Adam → L-BFGS и восстанавливает лучшие веса.
+
+        Уравнение задаётся аргументами: критерий criterion определяет невязки
+        и веса, а conditions — генераторы точек каждого условия в том порядке,
+        в котором их ожидает критерий. Лучший по val_loss шаг сохраняется.
+
+        Возвращает словарь метрик и историю обучения (step, train_loss,
+        val_loss, phase).
+        """
+        if not conditions:
+            raise ValueError("Список условий conditions не должен быть пустым")
+
+        criterion.reset()
+        if isinstance(criterion, nn.Module):
+            criterion.to(device)
+
+        validation_points = [
+            condition.sample_validation(device) for condition in conditions
+        ]
+        for points in validation_points:
+            if points.size(1) != self.in_size:
+                raise ValueError(
+                    f"Точки условия имеют размерность {points.size(1)}, "
+                    f"а модель ожидает {self.in_size}"
+                )
+        progress = _TrainingProgress(
+            self, criterion, validation_points, min_delta, logger
+        )
+
+        def sample_batch() -> list[torch.Tensor]:
+            return [condition.sample_train(device) for condition in conditions]
+
+        def model_output(
+            points: list[torch.Tensor],
+        ) -> list[tuple[torch.Tensor, torch.Tensor]]:
+            return [(point, self(point)) for point in points]
+
+        # --- Adam + ExponentialLR ---
+        adam = optim.Adam(self.parameters(), lr=adam_lr)
+        scheduler = optim.lr_scheduler.ExponentialLR(adam, gamma=adam_gamma)
+        adam_steps = 0
+        steps_without_improvement = 0
+
+        for step in range(max_adam_steps):
+            points = sample_batch()
+            adam.zero_grad()
+            loss = criterion(model_output(points), model=self)
+            loss_value = float(loss.detach())
+            if not math.isfinite(loss_value):
+                logger.warning(
+                    "Adam: нефинитный лосс на шаге %d, обучение остановлено",
+                    progress.global_step + 1,
+                )
+                break
+
+            loss.backward()
+            adam.step()
+            scheduler.step()
+
+            progress.add_step(loss_value)
+            adam_steps += 1
+
+            if (step + 1) % eval_every == 0 or step + 1 == max_adam_steps:
+                train_loss, val_loss, improved = progress.record("adam")
+                if improved:
+                    steps_without_improvement = 0
+                else:
+                    steps_without_improvement += eval_every
+                logger.info(
+                    "Adam step %d/%d: train_loss=%.6e val_loss=%.6e "
+                    "lr=%.3e best_val=%.6e",
+                    step + 1,
+                    max_adam_steps,
+                    train_loss,
+                    val_loss,
+                    scheduler.get_last_lr()[0],
+                    progress.best_val_loss,
+                )
+                if steps_without_improvement >= adam_patience:
+                    logger.info(
+                        "Adam: val_loss не улучшается %d шагов — "
+                        "переключаемся на L-BFGS",
+                        steps_without_improvement,
+                    )
+                    break
+
+        logger.info("Adam завершён: %d шагов", adam_steps)
+
+        # --- L-BFGS ---
+        lbfgs = optim.LBFGS(
+            self.parameters(),
+            lr=lbfgs_lr,
+            max_iter=1,
+            max_eval=10,
+            history_size=lbfgs_history_size,
+            line_search_fn="strong_wolfe",
+            tolerance_grad=1e-12,
+            tolerance_change=1e-12,
+        )
+        lbfgs_steps = 0
+
+        for step in range(max_lbfgs_steps):
+            points = sample_batch()
+
+            def closure(
+                points: list[torch.Tensor] = points,
+            ) -> torch.Tensor:
+                lbfgs.zero_grad()
+                loss = criterion(model_output(points), model=self, update_weights=False)
+                loss.backward()
+                return loss
+
+            try:
+                loss = lbfgs.step(closure)
+            except RuntimeError as exc:
+                logger.warning("L-BFGS остановлен на шаге %d: %s", step + 1, exc)
+                break
+
+            loss_value = float(loss.detach())
+            if not math.isfinite(loss_value):
+                logger.warning(
+                    "L-BFGS: нефинитный лосс на шаге %d, обучение остановлено",
+                    progress.global_step + 1,
+                )
+                break
+
+            progress.add_step(loss_value)
+            lbfgs_steps += 1
+
+            if (step + 1) % eval_every == 0 or step + 1 == max_lbfgs_steps:
+                train_loss, val_loss, _ = progress.record("lbfgs")
+                logger.info(
+                    "L-BFGS step %d/%d: train_loss=%.6e val_loss=%.6e best_val=%.6e",
+                    step + 1,
+                    max_lbfgs_steps,
+                    train_loss,
+                    val_loss,
+                    progress.best_val_loss,
+                )
+
+        logger.info("L-BFGS завершён: %d шагов", lbfgs_steps)
+        self.load_state_dict(progress.best_state)
+        logger.info(
+            "Обучение завершено: best_val_loss=%.6e на шаге %d (%s); "
+            "adam_steps=%d, lbfgs_steps=%d",
+            progress.best_val_loss,
+            progress.best_step,
+            progress.best_phase,
+            adam_steps,
+            lbfgs_steps,
+        )
+        return {
+            "best_val_loss": progress.best_val_loss,
+            "best_step": progress.best_step,
+            "best_phase": progress.best_phase,
+            "adam_steps": adam_steps,
+            "lbfgs_steps": lbfgs_steps,
+            "history": progress.history,
+        }
+
+    @classmethod
+    def find_hyperparameters(
+        cls,
+        criterion: PINNCriterion,
+        conditions: Sequence[PointCondition],
+        *,
+        in_ranges: Sequence[tuple[float, float]],
+        out_size: int,
+        n_layers: int,
+        hidden_size: int,
+        log_dir: str | Path,
+        device: torch.device,
+        verbose: bool = True,
+        activations: Sequence[PINNActivation] | None = None,
+        seed: int = 42,
+        max_adam_steps: int = 25000,
+        max_lbfgs_steps: int = 6000,
+        eval_every: int = 100,
+        adam_patience: int = 2000,
+        min_delta: float = 1e-6,
+        adam_lr: float = 1e-3,
+        adam_gamma: float = 0.9999,
+        lbfgs_lr: float = 1.0,
+        lbfgs_history_size: int = 50,
+    ) -> dict:
+        """Перебирает активации и возвращает {'activation': лучшая}.
+
+        criterion и conditions задают уравнение целиком и не зависят от
+        конкретной архитектуры: для каждой активации создаётся новая модель,
+        а критерий сбрасывает своё состояние перед обучением.
+        """
+        logger = _setup_logger(
+            f"{cls.__name__}.search",
+            log_dir,
+            "hyperparameter_search.log",
+            verbose,
+        )
+        if activations is None:
+            activations = PINN_ACTIVATIONS
+
+        results: list[dict] = []
+        best_activation: PINNActivation | None = None
+        best_val_loss = float("inf")
+
+        for trial, activation in enumerate(activations, start=1):
+            logger.info(
+                "Trial %d/%d: activation=%s", trial, len(activations), activation
+            )
+            model = cls._build_model(
+                activation=activation,
+                in_ranges=in_ranges,
+                out_size=out_size,
+                n_layers=n_layers,
+                hidden_size=hidden_size,
+                seed=seed,
+                device=device,
+            )
+            result = model.fit(
+                criterion,
+                conditions,
+                device=device,
+                logger=logger,
+                max_adam_steps=max_adam_steps,
+                max_lbfgs_steps=max_lbfgs_steps,
+                eval_every=eval_every,
+                adam_patience=adam_patience,
+                min_delta=min_delta,
+                adam_lr=adam_lr,
+                adam_gamma=adam_gamma,
+                lbfgs_lr=lbfgs_lr,
+                lbfgs_history_size=lbfgs_history_size,
+            )
+            logger.info(
+                "Trial %d finished: activation=%s | best_val_loss=%.6e "
+                "best_step=%d (%s) | adam=%d lbfgs=%d",
+                trial,
+                activation,
+                result["best_val_loss"],
+                result["best_step"],
+                result["best_phase"],
+                result["adam_steps"],
+                result["lbfgs_steps"],
+            )
+            results.append(
+                {
+                    "activation": activation,
+                    "best_val_loss": result["best_val_loss"],
+                    "best_step": result["best_step"],
+                    "best_phase": result["best_phase"],
+                    "adam_steps": result["adam_steps"],
+                    "lbfgs_steps": result["lbfgs_steps"],
+                }
+            )
+            if result["best_val_loss"] < best_val_loss:
+                best_val_loss = result["best_val_loss"]
+                best_activation = activation
+
+        if best_activation is None:
+            raise RuntimeError("Не удалось подобрать активацию")
+
+        logger.info(
+            "=== Best trial: activation=%s best_val_loss=%.6e ===",
+            best_activation,
+            best_val_loss,
+        )
+        best_params = {"activation": best_activation}
+        log_path = Path(log_dir)
+        with open(log_path / "best_params.json", "w", encoding="utf-8") as f:
+            json.dump(best_params, f, indent=2, ensure_ascii=False)
+        with open(log_path / "search_results.json", "w", encoding="utf-8") as f:
+            json.dump(results, f, indent=2, ensure_ascii=False)
+        logger.info("Best hyperparameters saved to %s", log_path / "best_params.json")
+        return best_params
+
+    @classmethod
+    def train_final(
+        cls,
+        criterion: PINNCriterion,
+        conditions: Sequence[PointCondition],
+        *,
+        hyperparameters: dict,
+        in_ranges: Sequence[tuple[float, float]],
+        out_size: int,
+        n_layers: int,
+        hidden_size: int,
+        log_dir: str | Path,
+        device: torch.device,
+        verbose: bool = True,
+        seed: int = 42,
+        max_adam_steps: int = 25000,
+        max_lbfgs_steps: int = 6000,
+        eval_every: int = 100,
+        adam_patience: int = 2000,
+        min_delta: float = 1e-6,
+        adam_lr: float = 1e-3,
+        adam_gamma: float = 0.9999,
+        lbfgs_lr: float = 1.0,
+        lbfgs_history_size: int = 50,
+    ) -> Self:
+        """Финальное обучение с заданной активацией и сохранение артефактов.
+
+        criterion и conditions — полное описание уравнения; гиперпараметры
+        задают только архитектуру (активация) и бюджет обучения.
+        """
+        logger = _setup_logger(
+            f"{cls.__name__}.final", log_dir, "final_training.log", verbose
+        )
+        activation = cast(PINNActivation, hyperparameters["activation"])
+        model = cls._build_model(
+            activation=activation,
+            in_ranges=in_ranges,
+            out_size=out_size,
+            n_layers=n_layers,
+            hidden_size=hidden_size,
+            seed=seed,
+            device=device,
+        )
+        result = model.fit(
+            criterion,
+            conditions,
+            device=device,
+            logger=logger,
+            max_adam_steps=max_adam_steps,
+            max_lbfgs_steps=max_lbfgs_steps,
+            eval_every=eval_every,
+            adam_patience=adam_patience,
+            min_delta=min_delta,
+            adam_lr=adam_lr,
+            adam_gamma=adam_gamma,
+            lbfgs_lr=lbfgs_lr,
+            lbfgs_history_size=lbfgs_history_size,
+        )
+
+        log_path = Path(log_dir)
+        torch.save(model.state_dict(), log_path / "final_model.pt")
+        model_params = {
+            "class": cls.__name__,
+            "params": {
+                "in_ranges": in_ranges,
+                "out_size": out_size,
+                "n_layers": n_layers,
+                "hidden_size": hidden_size,
+                "activation_function": activation,
+            },
+            "hyperparameters": hyperparameters,
+        }
+        with open(log_path / "final_model_params.json", "w", encoding="utf-8") as f:
+            json.dump(model_params, f, indent=2, ensure_ascii=False)
+        with open(log_path / "history.json", "w", encoding="utf-8") as f:
+            json.dump(result["history"], f, indent=2, ensure_ascii=False)
+        metrics = {
+            "activation": activation,
+            "best_val_loss": result["best_val_loss"],
+            "best_step": result["best_step"],
+            "best_phase": result["best_phase"],
+            "adam_steps": result["adam_steps"],
+            "lbfgs_steps": result["lbfgs_steps"],
+        }
+        with open(log_path / "metrics.json", "w", encoding="utf-8") as f:
+            json.dump(metrics, f, indent=2, ensure_ascii=False)
+        logger.info("Artifacts saved to %s", log_path)
+        return model
+
 
 class Criterion1(nn.Module):
-    def __init__(self, model:nn.Module):
+    """Взвешенная сумма невязок УрЧП, начального и граничных условий.
+
+    Адаптивные веса обновляются по отношению норм градиентов (EMA).
+    Для валидации используется отдельный метод с фиксированными весами
+    1, 1/10, 1/10, 1/10 и без обновления адаптивных весов.
+    """
+
+    def __init__(self):
         super().__init__()
+        self.reset()
 
-        self.model = model
-        self.inert_k_ic = 0
-        self.inert_k_bc_0 = 0
-        self.inert_k_bc_1 = 0
+    def reset(self) -> None:
+        """Сбрасывает адаптивные веса условий перед новым запуском."""
+        self.inert_k_ic = 1.0
+        self.inert_k_bc_0 = 1.0
+        self.inert_k_bc_1 = 1.0
 
-    def forward(self, inp:torch.Tensor, out:torch.Tensor):
-        ALPHA = 0.1
+    def compute_residuals(
+        self,
+        input_output: list[tuple[torch.Tensor, torch.Tensor]],
+        *,
+        create_graph: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Невязки (pde, ic, bc_0, bc_1) без взвешивания.
 
-        # 2. Дифференцируем по всему self.inp с create_graph=True и grad_outputs
+        input_output: [(точки УрЧП, выход), (точки IC, выход),
+        (точки x=0, выход), (точки x=1, выход)].
+        """
+        pde_points, pde_out = input_output[0]
         grads = torch.autograd.grad(
-            out,
-            inp,
-            grad_outputs=torch.ones_like(out),
+            pde_out,
+            pde_points,
+            grad_outputs=torch.ones_like(pde_out),
             retain_graph=True,
-            create_graph=True,  # Обязательно True для обучения весов!
+            create_graph=True,
         )[0]
 
         grad_x = grads[:, 0:1]
         grad_t = grads[:, 1:2]
 
         second_grad_x = torch.autograd.grad(
-            grad_x, 
-            inp, 
+            grad_x,
+            pde_points,
             grad_outputs=torch.ones_like(grad_x),
-            retain_graph=True, 
-            create_graph=True
+            retain_graph=True,
+            create_graph=create_graph,
         )[0][:, 0:1]
 
-        # 3. Используем stack вместо cat для 1D-тензоров
-        zeros = torch.zeros_like(inp[:, 0])
-        ones = torch.ones_like(inp[:, 0])
+        def x_derivative(
+            points_out: tuple[torch.Tensor, torch.Tensor],
+        ) -> torch.Tensor:
+            points, out = points_out
+            return torch.autograd.grad(
+                out,
+                points,
+                grad_outputs=torch.ones_like(out),
+                retain_graph=True,
+                create_graph=create_graph,
+            )[0][:, 0:1]
 
-        _x_0 = torch.stack((inp[:, 0], zeros), dim=1)
-        bounder_x_0 = self.model(_x_0)
+        boundary_grad_0_t = x_derivative(input_output[2])
+        boundary_grad_1_t = x_derivative(input_output[3])
 
-        # 4. Включаем requires_grad для граничных точек
-        _0_t = torch.stack((zeros, inp[:, 1]), dim=1).requires_grad_(True)
-        out_0_t = self.model(_0_t)
-        bounder_grad_0_t = torch.autograd.grad(
-            out_0_t,
-            _0_t,
-            grad_outputs=torch.ones_like(out_0_t),
-            retain_graph=True,
-            create_graph=True,  # Обязательно True!
-        )[0][:, 0:1]  # Берем производную именно по x (нулевой столбец)
-
-        _1_t = torch.stack((ones, inp[:, 1]), dim=1).requires_grad_(True)
-        out_1_t = self.model(_1_t)
-        bounder_grad_1_t = torch.autograd.grad(
-            out_1_t,
-            _1_t,
-            grad_outputs=torch.ones_like(out_1_t),
-            retain_graph=True,
-            create_graph=True,  # Обязательно True!
-        )[0][:, 0:1]
-
-        # 5. Вычисляем невязки (следим за совпадением размерностей)
         pde = torch.flatten(grad_t - second_grad_x).pow(2).sum()
-        ic = torch.flatten(bounder_x_0 - torch.sin(inp[:, 0:1])).pow(2).sum()
-        bc_0 = torch.flatten(bounder_grad_0_t).pow(2).sum()
-        bc_1 = torch.flatten(bounder_grad_1_t).pow(2).sum()
-
-        trainable_params = [p for p in self.model.parameters() if p.requires_grad]
-        grad_pde = torch.autograd.grad(
-            pde,
-            trainable_params,
-            retain_graph=True,
+        ic = (
+            torch.flatten(
+                input_output[1][1] - torch.sin(input_output[1][0][:, 0:1]) * torch.pi
+            )
+            .pow(2)
+            .sum()
         )
-        grad_pde_norm = 0
-        for t in grad_pde:
-            grad_pde_norm += t.flatten().pow(2).sum().item()
+        bc_0 = torch.flatten(boundary_grad_0_t).pow(2).sum()
+        bc_1 = torch.flatten(boundary_grad_1_t).pow(2).sum()
+        return pde, ic, bc_0, bc_1
 
-        grad_ic = torch.autograd.grad(
-            ic,
-            trainable_params,
-            retain_graph=True,
-        )
-        grad_ic_norm = 0
-        for t in grad_ic:
-            grad_ic_norm += t.flatten().pow(2).sum().item()
+    def _update_weights(
+        self,
+        model: nn.Module,
+        pde: torch.Tensor,
+        ic: torch.Tensor,
+        bc_0: torch.Tensor,
+        bc_1: torch.Tensor,
+    ) -> None:
+        """EMA-обновление адаптивных весов по нормам градиентов."""
+        alpha = 0.1
+        trainable_params = [p for p in model.parameters() if p.requires_grad]
+
+        def grad_norm(loss: torch.Tensor) -> float:
+            grads = torch.autograd.grad(
+                loss,
+                trainable_params,
+                retain_graph=True,
+                allow_unused=True,
+            )
+            return sum(
+                float(grad.flatten().pow(2).sum()) for grad in grads if grad is not None
+            )
+
+        grad_pde_norm = grad_norm(pde)
+        grad_ic_norm = grad_norm(ic)
+        grad_bc_0_norm = grad_norm(bc_0)
+        grad_bc_1_norm = grad_norm(bc_1)
+
         k_ic = grad_pde_norm / (grad_ic_norm + EPS)
-        self.inert_k_ic = (1 - ALPHA)*self.inert_k_ic + ALPHA*k_ic
+        self.inert_k_ic = (1 - alpha) * self.inert_k_ic + alpha * k_ic
 
-        grad_bc_0 = torch.autograd.grad(
-            bc_0,
-            trainable_params,
-            retain_graph=True,
-        )
-        grad_bc_0_norm = 0
-        for t in grad_bc_0:
-            grad_bc_0_norm += t.flatten().pow(2).sum().item()
         k_bc_0 = grad_pde_norm / (grad_bc_0_norm + EPS)
-        self.inert_k_bc_0 = (1 - ALPHA)*self.inert_k_bc_0 + ALPHA*k_bc_0 
+        self.inert_k_bc_0 = (1 - alpha) * self.inert_k_bc_0 + alpha * k_bc_0
 
-        grad_bc_1 = torch.autograd.grad(
-            bc_1,
-            trainable_params,
-            retain_graph=True,
-        )
-        grad_bc_1_norm = 0
-        for t in grad_bc_1:
-            grad_bc_1_norm += t.flatten().pow(2).sum().item()
         k_bc_1 = grad_pde_norm / (grad_bc_1_norm + EPS)
-        self.inert_k_bc_1 = (1 - ALPHA)*self.inert_k_bc_1 + ALPHA*k_bc_1
+        self.inert_k_bc_1 = (1 - alpha) * self.inert_k_bc_1 + alpha * k_bc_1
 
-        return pde + self.inert_k_ic*ic + self.inert_k_bc_0*bc_0 + self.inert_k_bc_1*bc_1
-        
+    def forward(
+        self,
+        input_output: list[tuple[torch.Tensor, torch.Tensor]],
+        *,
+        model: nn.Module,
+        update_weights: bool = True,
+    ) -> torch.Tensor:
+        pde, ic, bc_0, bc_1 = self.compute_residuals(input_output)
+        if update_weights:
+            self._update_weights(model, pde, ic, bc_0, bc_1)
+        return (
+            pde
+            + self.inert_k_ic * ic
+            + self.inert_k_bc_0 * bc_0
+            + self.inert_k_bc_1 * bc_1
+        )
 
-class Sin(nn.Module):
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return torch.sin(x)
+    def validation_loss(
+        self,
+        input_output: list[tuple[torch.Tensor, torch.Tensor]],
+    ) -> torch.Tensor:
+        """Лосс валидации с фиксированными весами 1, 1/10, 1/10, 1/10."""
+        pde, ic, bc_0, bc_1 = self.compute_residuals(input_output, create_graph=False)
+        return pde + 0.1 * ic + 0.1 * bc_0 + 0.1 * bc_1
