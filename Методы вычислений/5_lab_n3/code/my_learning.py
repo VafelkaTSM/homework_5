@@ -24,6 +24,18 @@ from my_modules import CNNModel, MLPModel, ViTModel
 
 LOG_ROOT = Path("logs")
 DATA_ROOT = Path("data")
+TRAINED_MODELS_ROOT = Path("trained_models")
+
+# True — подбирать гиперпараметры (Optuna, кросс-валидация);
+# False — брать готовые гиперпараметры из TRAINED_MODELS_ROOT и сразу обучать финальные модели
+RUN_HYPERPARAMETER_SEARCH = False
+
+# Файлы с готовыми гиперпараметрами для каждой модели в TRAINED_MODELS_ROOT
+PRETRAINED_PARAMS_FILES = {
+    "MLPModel": "mlp_model_params.json",
+    "CNNModel": "cnn_model_params.json",
+    "ViTModel": "vit_model_params.json",
+}
 
 logging.basicConfig(
     level=logging.INFO,
@@ -99,9 +111,30 @@ def plot_loss_curves(history: dict, model_name: str, out_path: Path) -> None:
     plt.close(fig)
 
 
+def load_pretrained_hyperparameters(
+    model_cls: type, params_dir: Path = TRAINED_MODELS_ROOT
+) -> dict:
+    """Загрузка готовых гиперпараметров модели из params_dir/<file>_params.json."""
+    filename = PRETRAINED_PARAMS_FILES.get(model_cls.__name__)
+    if filename is None:
+        raise ValueError(
+            f"Нет файла с гиперпараметрами для модели {model_cls.__name__}"
+        )
+    params_path = params_dir / filename
+    with open(params_path, encoding="utf-8") as f:
+        info = json.load(f)
+    if info.get("class") != model_cls.__name__:
+        raise ValueError(
+            f"{params_path}: ожидается класс {model_cls.__name__}, "
+            f"указан {info.get('class')!r}"
+        )
+    return dict(info["params"])
+
+
 def main() -> None:
-    """Для каждой модели: подбор гиперпараметров, финальное обучение,
-    тестовые метрики и графики лоссов; сводка — в logs/summary.json."""
+    """Для каждой модели: подбор (или загрузка готовых) гиперпараметров,
+    финальное обучение, тестовые метрики и графики лоссов;
+    сводка — в logs/summary.json."""
     LOG_ROOT.mkdir(parents=True, exist_ok=True)
     train_dataset = datasets.MNIST(root=DATA_ROOT, train=True, download=True)
     test_dataset = datasets.MNIST(root=DATA_ROOT, train=False, download=True)
@@ -110,26 +143,34 @@ def main() -> None:
     for model_cls in MODELS:
         log_dir = LOG_ROOT / model_cls.__name__
 
-        # Подбор гиперпараметров
-        logger.info("=== %s: hyperparameter search ===", model_cls.__name__)
-        best_params = model_cls.find_hyperparameters(
-            train_dataset,
-            test_dataset,
-            log_dir=log_dir,
-            n_trials=N_TRIALS,
-            max_epochs=MAX_EPOCHS,
-            patience=PATIENCE,
-            device=DEVICE,
-            seed=SEED,
-            n_folds=N_FOLDS,
-            n_parallel_trials=N_PARALLEL_TRIALS,
-            eval_batch_size=EVAL_BATCH_SIZE,
-            warmup_epochs=WARMUP_EPOCHS,
-            criterion=CRITERION,
-            train_transform=TRAIN_TRANSFORM,
-            eval_transform=EVAL_TRANSFORM,
-            min_delta=MIN_DELTA,
-        )
+        # Подбор гиперпараметров или загрузка готовых из trained_models
+        if RUN_HYPERPARAMETER_SEARCH:
+            logger.info("=== %s: hyperparameter search ===", model_cls.__name__)
+            best_params = model_cls.find_hyperparameters(
+                train_dataset,
+                test_dataset,
+                log_dir=log_dir,
+                n_trials=N_TRIALS,
+                max_epochs=MAX_EPOCHS,
+                patience=PATIENCE,
+                device=DEVICE,
+                seed=SEED,
+                n_folds=N_FOLDS,
+                n_parallel_trials=N_PARALLEL_TRIALS,
+                eval_batch_size=EVAL_BATCH_SIZE,
+                warmup_epochs=WARMUP_EPOCHS,
+                criterion=CRITERION,
+                train_transform=TRAIN_TRANSFORM,
+                eval_transform=EVAL_TRANSFORM,
+                min_delta=MIN_DELTA,
+            )
+        else:
+            logger.info(
+                "=== %s: loading pretrained hyperparameters from %s ===",
+                model_cls.__name__,
+                TRAINED_MODELS_ROOT,
+            )
+            best_params = load_pretrained_hyperparameters(model_cls)
         logger.info("%s best hyperparameters: %s", model_cls.__name__, best_params)
 
         # Обучение финальной версии модели

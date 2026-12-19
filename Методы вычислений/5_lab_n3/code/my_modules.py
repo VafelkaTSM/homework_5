@@ -1045,7 +1045,10 @@ class CNNModelBottleneck(CNNModel):
             bias,
             dropout,
         )
-        out_dim = self.linear_block[-1].out_features
+        final_layer = self.linear_block[-1]
+        if not isinstance(final_layer, nn.Linear):
+            raise TypeError("Последний слой linear_block должен быть nn.Linear")
+        out_dim = final_layer.out_features
         self.bottleneck_proj = nn.Linear(out_dim, 2)
         self.bottleneck_out = nn.Linear(2, out_dim)
 
