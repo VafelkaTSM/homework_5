@@ -1,0 +1,4 @@
+2026-12-19 16:55:59,335 [INFO] Trial 1/4: activation=tanh
+2026-12-19 16:56:00,565 [INFO] Начальный val_loss=2.951833e+03
+2026-12-19 16:56:11,684 [INFO] Adam step 100/25000: train_loss=8.899680e+07 val_loss=1.388112e+03 lr=9.900e-04 best_val=1.388112e+03
+2026-12-19 16:56:23,102 [INFO] Adam step 200/25000: train_loss=3.619626e+08 val_loss=1.390396e+03 lr=9.802e-04 best_val=1.388112e+03
