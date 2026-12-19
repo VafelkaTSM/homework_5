@@ -779,6 +779,49 @@ class MLPModel(SearchableModelMixin, nn.Module):
         }
 
 
+class MLPModelBottleneck(MLPModel):
+    """Экспериментальный MLPModel: поверх логитов добавлен 2-мерный bottleneck.
+
+    logits базовой модели (out_dim) -> Linear(out_dim, 2) -> Linear(2, out_dim) -> logits.
+    Нужен только для эксперимента, архитектура базовой модели не меняется.
+    """
+
+    def __init__(
+        self,
+        in_features: int,
+        num_classes: int,
+        hidden_size: list[int],
+        n_layers: int,
+        activation_function: Literal["ReLU", "SiLU", "GELU"],
+        dropout: float,
+    ):
+        super().__init__(
+            in_features,
+            num_classes,
+            hidden_size,
+            n_layers,
+            activation_function,
+            dropout,
+        )
+        out_dim = num_classes
+        self.bottleneck_proj = nn.Linear(out_dim, 2)
+        self.bottleneck_out = nn.Linear(2, out_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        logits = super().forward(x)
+        return self.bottleneck_out(self.bottleneck_proj(logits))
+
+    @torch.no_grad()
+    def get_bottleneck(self, x: torch.Tensor) -> torch.Tensor:
+        """Выход слоя nn.Linear(out_dim, 2) при инференсе, форма (B, 2)."""
+        was_training = self.training
+        self.eval()
+        try:
+            return self.bottleneck_proj(super().forward(x))
+        finally:
+            self.train(was_training)
+
+
 class CNNModel(SearchableModelMixin, nn.Module):
     """Свёрточная сеть: 1-2 блока [Conv, Conv, MaxPool, Dropout2d] + MLP-голова."""
 
@@ -974,6 +1017,51 @@ class CNNModel(SearchableModelMixin, nn.Module):
     def _trial_user_attrs(cls, params: dict) -> dict:
         conv_sizes, linear_size, _ = cls._arch(params)
         return {"conv_hidden_size": conv_sizes, "linear_hidden_size": linear_size}
+
+
+class CNNModelBottleneck(CNNModel):
+    """Экспериментальный CNNModel: поверх логитов добавлен 2-мерный bottleneck.
+
+    logits базовой модели (out_dim) -> Linear(out_dim, 2) -> Linear(2, out_dim) -> logits.
+    Нужен только для эксперимента, архитектура базовой модели не меняется.
+    """
+
+    def __init__(
+        self,
+        conv_hidden_size: list[int],
+        linear_hidden_size: int,
+        double_blocks: bool,
+        kernel_size: int,
+        activation_function: Literal["ReLU", "SiLU", "GELU"],
+        bias: bool,
+        dropout: list[float],
+    ):
+        super().__init__(
+            conv_hidden_size,
+            linear_hidden_size,
+            double_blocks,
+            kernel_size,
+            activation_function,
+            bias,
+            dropout,
+        )
+        out_dim = self.linear_block[-1].out_features
+        self.bottleneck_proj = nn.Linear(out_dim, 2)
+        self.bottleneck_out = nn.Linear(2, out_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        logits = super().forward(x)
+        return self.bottleneck_out(self.bottleneck_proj(logits))
+
+    @torch.no_grad()
+    def get_bottleneck(self, x: torch.Tensor) -> torch.Tensor:
+        """Выход слоя nn.Linear(out_dim, 2) при инференсе, форма (B, 2)."""
+        was_training = self.training
+        self.eval()
+        try:
+            return self.bottleneck_proj(super().forward(x))
+        finally:
+            self.train(was_training)
 
 
 class MyMultiheadAttention(nn.Module):
@@ -1203,6 +1291,55 @@ class ViTModel(SearchableModelMixin, nn.Module):
     @classmethod
     def _trial_user_attrs(cls, params: dict) -> dict:
         return {"mlp_dim": params["embed_dim"] * params["mlp_ratio"]}
+
+
+class ViTModelBottleneck(ViTModel):
+    """Экспериментальный ViTModel: поверх логитов добавлен 2-мерный bottleneck.
+
+    logits базовой модели (out_dim) -> Linear(out_dim, 2) -> Linear(2, out_dim) -> logits.
+    Нужен только для эксперимента, архитектура базовой модели не меняется.
+    """
+
+    def __init__(
+        self,
+        img_size: int,
+        patch_size: int,
+        in_channels: int,
+        num_classes: int,
+        embed_dim: int,
+        depth: int,
+        num_heads: int,
+        mlp_dim: int,
+        dropout: float,
+    ):
+        super().__init__(
+            img_size,
+            patch_size,
+            in_channels,
+            num_classes,
+            embed_dim,
+            depth,
+            num_heads,
+            mlp_dim,
+            dropout,
+        )
+        out_dim = num_classes
+        self.bottleneck_proj = nn.Linear(out_dim, 2)
+        self.bottleneck_out = nn.Linear(2, out_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        logits = super().forward(x)
+        return self.bottleneck_out(self.bottleneck_proj(logits))
+
+    @torch.no_grad()
+    def get_bottleneck(self, x: torch.Tensor) -> torch.Tensor:
+        """Выход слоя nn.Linear(out_dim, 2) при инференсе, форма (B, 2)."""
+        was_training = self.training
+        self.eval()
+        try:
+            return self.bottleneck_proj(super().forward(x))
+        finally:
+            self.train(was_training)
 
 
 PINNActivation = Literal["tanh", "SiLU", "GELU", "sin"]
