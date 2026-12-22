@@ -1,0 +1,34 @@
+[
+  {
+    "activation": "tanh",
+    "best_val_loss": 538.3090209960938,
+    "best_step": 4700,
+    "best_phase": "lbfgs",
+    "adam_steps": 3900,
+    "lbfgs_steps": 5191
+  },
+  {
+    "activation": "SiLU",
+    "best_val_loss": 2.0695154666900635,
+    "best_step": 10900,
+    "best_phase": "lbfgs",
+    "adam_steps": 4900,
+    "lbfgs_steps": 6000
+  },
+  {
+    "activation": "GELU",
+    "best_val_loss": 120.67528533935547,
+    "best_step": 12700,
+    "best_phase": "lbfgs",
+    "adam_steps": 8800,
+    "lbfgs_steps": 4161
+  },
+  {
+    "activation": "sin",
+    "best_val_loss": 308.1672668457031,
+    "best_step": 7900,
+    "best_phase": "lbfgs",
+    "adam_steps": 5000,
+    "lbfgs_steps": 6000
+  }
+]
