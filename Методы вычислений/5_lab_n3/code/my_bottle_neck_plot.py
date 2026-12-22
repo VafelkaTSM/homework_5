@@ -6,10 +6,12 @@
 каждой модели отдельный scatter-график: точки — 2D-координаты bottleneck,
 цвет — метка цифры (0-9).
 
-Поддерживаются те же форматы моделей, что и в my_web_ui.py:
-    1. Полная модель: torch.save(model, "name.pt") — pickle всего nn.Module.
-    2. Только веса: torch.save(model.state_dict(), "name.pt") + файл
-       "name_params.json" вида
+Поддерживаются те же форматы моделей, что и в my_web_ui.py.
+Имена файлов строятся от имени класса модели: "{name}.pt" — веса,
+"{name}_params.json" — гиперпараметры:
+    1. Полная модель: torch.save(model, "{name}.pt") — pickle всего nn.Module.
+    2. Только веса: torch.save(model.state_dict(), "{name}.pt") + файл
+       "{name}_params.json" вида
        {"class": "MLPModelBottleneck", "params": {...гиперпараметры...}}.
 
 По умолчанию графики сохраняются в ./bottleneck_plots/<имя_файла_модели>.png.

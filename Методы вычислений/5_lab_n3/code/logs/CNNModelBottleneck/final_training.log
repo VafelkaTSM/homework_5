@@ -1,0 +1,3 @@
+2026-12-22 18:01:57,483 [INFO] Final model trained 34 epochs: train_loss=0.1775 val_loss=0.0568
+2026-12-22 18:01:59,071 [INFO] Final model on TEST: loss=0.0427 accuracy=0.9933
+2026-12-22 18:01:59,096 [INFO] Artifacts saved to logs\CNNModelBottleneck

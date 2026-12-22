@@ -47,10 +47,10 @@ uv run python my_web_ui.py
 
 Интерфейс запускается локально (Gradio). Можно нарисовать цифру на холсте 28×28 или загрузить изображение (оно переводится в одноканальное, масштабируется до 28×28 и при необходимости инвертируется под стиль MNIST), затем выбрать модель и запустить инференс.
 
-Модели берутся из папки `trained_models/`. Поддерживаются два формата:
+Модели берутся из папки `trained_models/`. Имена файлов строятся от имени класса модели: `{name}.pt` — веса, `{name}_params.json` — гиперпараметры (например, `MLPModel.pt` / `MLPModel_params.json` или `ViTModelBottleneck.pt` / `ViTModelBottleneck_params.json`). Поддерживаются два формата:
 
-1. **Полная модель**: `torch.save(model, "name.pt")`.
-2. **Только веса**: `torch.save(model.state_dict(), "name.pt")` + файл `name_params.json` рядом:
+1. **Полная модель**: `torch.save(model, "{name}.pt")`.
+2. **Только веса**: `torch.save(model.state_dict(), "{name}.pt")` + файл `{name}_params.json` рядом:
 
 ```json
 {

@@ -5,10 +5,13 @@
 (цифры 0-9, как в MNIST).
 
 Модели ищутся в папке MODELS_DIR (по умолчанию trained_models рядом
-с этим файлом). Поддерживаются два формата хранения:
-    1. Полная модель: torch.save(model, "name.pt") — pickle всего nn.Module.
-    2. Только веса: torch.save(model.state_dict(), "name.pt") — тогда рядом
-       обязан лежать "name_params.json" вида
+с этим файлом). Имена файлов строятся от имени класса модели:
+"{name}.pt" — веса, "{name}_params.json" — гиперпараметры (например,
+MLPModel.pt и MLPModel_params.json, ViTModelBottleneck.pt и
+ViTModelBottleneck_params.json). Поддерживаются два формата хранения:
+    1. Полная модель: torch.save(model, "{name}.pt") — pickle всего nn.Module.
+    2. Только веса: torch.save(model.state_dict(), "{name}.pt") — тогда рядом
+       обязан лежать "{name}_params.json" вида
        {"class": "MLPModel", "params": {...гиперпараметры...}},
        где class — имя класса из my_modules.py, а params — гиперпараметры,
        достаточные для _build_model (как final_model_params.json

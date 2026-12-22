@@ -1,12 +1,14 @@
 """Простой FastAPI-сервис для инференса обученных моделей цифр.
 
 Модели ищутся в папке ``trained_models`` относительно директории запуска
-(по умолчанию ``.\\trained_models``). Поддерживаются те же два формата, что и в
-``my_web_ui.py``:
+(по умолчанию ``.\\trained_models``). Имена файлов строятся от имени класса
+модели: ``{name}.pt`` — веса, ``{name}_params.json`` — гиперпараметры
+(например, ``MLPModel.pt`` и ``MLPModel_params.json``). Поддерживаются те же
+два формата, что и в ``my_web_ui.py``:
 
-    1. Полная модель: ``torch.save(model, "name.pt")``.
-    2. Только веса: ``torch.save(model.state_dict(), "name.pt")`` + рядом
-       ``"name_params.json"`` с полями ``class`` и ``params``.
+    1. Полная модель: ``torch.save(model, "{name}.pt")``.
+    2. Только веса: ``torch.save(model.state_dict(), "{name}.pt")`` + рядом
+       ``"{name}_params.json"`` с полями ``class`` и ``params``.
 
 Изображение переводится в одноканальное, масштабируется до 28x28 и
 инвертируется, если фон белый (средняя яркость > 0.5). Вход нормализуется
@@ -19,7 +21,7 @@
 
 Пример запроса:
     curl -X POST http://127.0.0.1:8000/predict ^
-         -F "model=mlp_model.pt" ^
+         -F "model=MLPModel.pt" ^
          -F "image=@my_images/3_1.png"
 """
 

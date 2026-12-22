@@ -6,3 +6,6 @@ logs\CNNModel\final_model.pt
 logs\MLPModel\final_model.pt
 logs\ViTModel\final_model.pt
 logs\PINNModel\final_model.pt
+logs\CNNModelBottleneck\final_model.pt
+logs\MLPModelBottleneck\final_model.pt
+logs\ViTModelBottleneck\final_model.pt

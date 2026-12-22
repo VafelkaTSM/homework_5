@@ -20,7 +20,11 @@ from torch import nn
 from torchvision import datasets
 from torchvision.transforms import v2
 
-from my_modules import CNNModel, MLPModel, ViTModel
+from my_modules import (
+    CNNModelBottleneck,
+    MLPModelBottleneck,
+    ViTModelBottleneck,
+)
 
 LOG_ROOT = Path("logs")
 DATA_ROOT = Path("data")
@@ -30,20 +34,13 @@ TRAINED_MODELS_ROOT = Path("trained_models")
 # False — брать готовые гиперпараметры из TRAINED_MODELS_ROOT и сразу обучать финальные модели
 RUN_HYPERPARAMETER_SEARCH = False
 
-# Файлы с готовыми гиперпараметрами для каждой модели в TRAINED_MODELS_ROOT
-PRETRAINED_PARAMS_FILES = {
-    "MLPModel": "mlp_model_params.json",
-    "CNNModel": "cnn_model_params.json",
-    "ViTModel": "vit_model_params.json",
-}
-
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 logger = logging.getLogger(__name__)
 
-MODELS = (MLPModel, CNNModel, ViTModel)
+MODELS = (ViTModelBottleneck,)
 
 # Фиксация seed для воспроизводимости
 SEED = 42
@@ -114,13 +111,14 @@ def plot_loss_curves(history: dict, model_name: str, out_path: Path) -> None:
 def load_pretrained_hyperparameters(
     model_cls: type, params_dir: Path = TRAINED_MODELS_ROOT
 ) -> dict:
-    """Загрузка готовых гиперпараметров модели из params_dir/<file>_params.json."""
-    filename = PRETRAINED_PARAMS_FILES.get(model_cls.__name__)
-    if filename is None:
-        raise ValueError(
-            f"Нет файла с гиперпараметрами для модели {model_cls.__name__}"
-        )
-    params_path = params_dir / filename
+    """Загрузка готовых гиперпараметров модели из params_dir/<name>_params.json.
+
+    <name> — имя класса модели из my_modules.py, например
+    MLPModel_params.json или ViTModelBottleneck_params.json.
+    """
+    params_path = params_dir / f"{model_cls.__name__}_params.json"
+    if not params_path.is_file():
+        raise FileNotFoundError(f"Файл с гиперпараметрами не найден: {params_path}")
     with open(params_path, encoding="utf-8") as f:
         info = json.load(f)
     if info.get("class") != model_cls.__name__:
