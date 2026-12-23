@@ -22,14 +22,14 @@ import numpy as np
 import torch
 from PIL import Image
 
-from my_modules import CNNModel, MLPModel, ViTModel, _setup_logger
+from my_modules import MLPModel, CNNModel, ViTModel, MLPModelBottleneck, CNNModelBottleneck, ViTModelBottleneck, _setup_logger
 
 # Пути (константы)
 LOG_ROOT = Path("logs")
-IMAGES_DIR = Path("data/my_images")
+IMAGES_DIR = Path("my_images")
 
 # Тестируемые модели: класс из my_modules.py -> папка артефактов в logs/
-MODELS = (MLPModel, CNNModel, ViTModel)
+MODELS = (MLPModel, CNNModel, ViTModel, MLPModelBottleneck, CNNModelBottleneck, ViTModelBottleneck)
 
 # Размерности входа/выхода моделей (MNIST)
 IMG_SIZE = 28

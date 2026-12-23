@@ -13,5 +13,20 @@
     "accuracy": 0.9333333333333333,
     "correct": 56,
     "total": 60
+  },
+  "MLPModelBottleneck": {
+    "accuracy": 0.7666666666666667,
+    "correct": 46,
+    "total": 60
+  },
+  "CNNModelBottleneck": {
+    "accuracy": 0.8333333333333334,
+    "correct": 50,
+    "total": 60
+  },
+  "ViTModelBottleneck": {
+    "accuracy": 0.8833333333333333,
+    "correct": 53,
+    "total": 60
   }
 }
