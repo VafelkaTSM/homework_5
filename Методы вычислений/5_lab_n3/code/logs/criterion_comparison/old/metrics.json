@@ -1,0 +1,8 @@
+{
+  "activation": "SiLU",
+  "best_val_loss": 3.315019130706787,
+  "best_step": 11100,
+  "best_phase": "lbfgs",
+  "adam_steps": 5500,
+  "lbfgs_steps": 6000
+}

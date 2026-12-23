@@ -1,0 +1,19 @@
+{
+  "mean_abs_diff": 0.0004593455883389332,
+  "mean_diff": -0.00015369470057956952,
+  "max_abs_diff": 0.09852697700262057,
+  "rmse": 0.002006758983665273,
+  "relative_l2": 0.0031233522241272925,
+  "u_exact_min": 0.0,
+  "u_exact_max": 1.0,
+  "u_pinn_min": 0.09161760658025742,
+  "u_pinn_max": 0.9911234974861145,
+  "variant": "fixed_equal",
+  "fit_metrics": {
+    "best_val_loss": 0.0009695189073681831,
+    "best_step": 14600,
+    "best_phase": "adam",
+    "adam_steps": 16600,
+    "lbfgs_steps": 6000
+  }
+}

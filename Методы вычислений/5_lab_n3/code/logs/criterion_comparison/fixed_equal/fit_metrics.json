@@ -1,0 +1,7 @@
+{
+  "best_val_loss": 0.0009695189073681831,
+  "best_step": 14600,
+  "best_phase": "adam",
+  "adam_steps": 16600,
+  "lbfgs_steps": 6000
+}

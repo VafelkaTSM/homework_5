@@ -1,0 +1,121 @@
+2026-12-21 17:17:25,080 [INFO] Начальный val_loss=4.262615e+02
+2026-12-21 17:17:35,166 [INFO] Adam step 100/25000: train_loss=4.333797e+04 val_loss=1.833501e+02 lr=9.900e-04 best_val=1.833501e+02
+2026-12-21 17:17:45,297 [INFO] Adam step 200/25000: train_loss=6.470560e+06 val_loss=1.657817e+02 lr=9.802e-04 best_val=1.657817e+02
+2026-12-21 17:17:55,256 [INFO] Adam step 300/25000: train_loss=5.685588e+06 val_loss=1.473909e+02 lr=9.704e-04 best_val=1.473909e+02
+2026-12-21 17:18:05,350 [INFO] Adam step 400/25000: train_loss=1.046511e+09 val_loss=1.323892e+02 lr=9.608e-04 best_val=1.323892e+02
+2026-12-21 17:18:15,477 [INFO] Adam step 500/25000: train_loss=5.271893e+06 val_loss=1.251588e+02 lr=9.512e-04 best_val=1.251588e+02
+2026-12-21 17:18:25,412 [INFO] Adam step 600/25000: train_loss=5.371593e+03 val_loss=1.146214e+02 lr=9.418e-04 best_val=1.146214e+02
+2026-12-21 17:18:35,554 [INFO] Adam step 700/25000: train_loss=5.492523e+03 val_loss=1.050842e+02 lr=9.324e-04 best_val=1.050842e+02
+2026-12-21 17:18:45,502 [INFO] Adam step 800/25000: train_loss=5.734328e+03 val_loss=9.663840e+01 lr=9.231e-04 best_val=9.663840e+01
+2026-12-21 17:18:55,496 [INFO] Adam step 900/25000: train_loss=6.097546e+03 val_loss=8.938731e+01 lr=9.139e-04 best_val=8.938731e+01
+2026-12-21 17:19:05,558 [INFO] Adam step 1000/25000: train_loss=6.663444e+03 val_loss=8.345803e+01 lr=9.048e-04 best_val=8.345803e+01
+2026-12-21 17:19:15,464 [INFO] Adam step 1100/25000: train_loss=7.573548e+03 val_loss=7.899221e+01 lr=8.958e-04 best_val=7.899221e+01
+2026-12-21 17:19:25,572 [INFO] Adam step 1200/25000: train_loss=9.007937e+03 val_loss=7.609215e+01 lr=8.869e-04 best_val=7.609215e+01
+2026-12-21 17:19:35,611 [INFO] Adam step 1300/25000: train_loss=1.096843e+04 val_loss=7.465071e+01 lr=8.781e-04 best_val=7.465071e+01
+2026-12-21 17:19:45,660 [INFO] Adam step 1400/25000: train_loss=1.288501e+04 val_loss=7.418670e+01 lr=8.694e-04 best_val=7.418670e+01
+2026-12-21 17:19:55,591 [INFO] Adam step 1500/25000: train_loss=1.407983e+04 val_loss=7.411658e+01 lr=8.607e-04 best_val=7.411658e+01
+2026-12-21 17:20:05,578 [INFO] Adam step 1600/25000: train_loss=1.460395e+04 val_loss=7.413994e+01 lr=8.521e-04 best_val=7.411658e+01
+2026-12-21 17:20:15,633 [INFO] Adam step 1700/25000: train_loss=1.480240e+04 val_loss=7.418076e+01 lr=8.437e-04 best_val=7.411658e+01
+2026-12-21 17:20:25,749 [INFO] Adam step 1800/25000: train_loss=1.487952e+04 val_loss=7.422674e+01 lr=8.353e-04 best_val=7.411658e+01
+2026-12-21 17:20:35,773 [INFO] Adam step 1900/25000: train_loss=1.491622e+04 val_loss=7.427643e+01 lr=8.270e-04 best_val=7.411658e+01
+2026-12-21 17:20:45,762 [INFO] Adam step 2000/25000: train_loss=1.494226e+04 val_loss=7.432942e+01 lr=8.187e-04 best_val=7.411658e+01
+2026-12-21 17:20:55,775 [INFO] Adam step 2100/25000: train_loss=1.496470e+04 val_loss=7.438725e+01 lr=8.106e-04 best_val=7.411658e+01
+2026-12-21 17:21:05,750 [INFO] Adam step 2200/25000: train_loss=1.499004e+04 val_loss=7.445148e+01 lr=8.025e-04 best_val=7.411658e+01
+2026-12-21 17:21:15,705 [INFO] Adam step 2300/25000: train_loss=1.501562e+04 val_loss=7.452138e+01 lr=7.945e-04 best_val=7.411658e+01
+2026-12-21 17:21:25,725 [INFO] Adam step 2400/25000: train_loss=1.504537e+04 val_loss=7.459908e+01 lr=7.866e-04 best_val=7.411658e+01
+2026-12-21 17:21:35,828 [INFO] Adam step 2500/25000: train_loss=1.507819e+04 val_loss=7.468530e+01 lr=7.788e-04 best_val=7.411658e+01
+2026-12-21 17:21:45,792 [INFO] Adam step 2600/25000: train_loss=1.511524e+04 val_loss=7.478073e+01 lr=7.710e-04 best_val=7.411658e+01
+2026-12-21 17:21:55,773 [INFO] Adam step 2700/25000: train_loss=1.515677e+04 val_loss=7.488907e+01 lr=7.634e-04 best_val=7.411658e+01
+2026-12-21 17:22:05,683 [INFO] Adam step 2800/25000: train_loss=1.520550e+04 val_loss=7.501403e+01 lr=7.558e-04 best_val=7.411658e+01
+2026-12-21 17:22:15,572 [INFO] Adam step 2900/25000: train_loss=1.526256e+04 val_loss=7.515984e+01 lr=7.483e-04 best_val=7.411658e+01
+2026-12-21 17:22:25,722 [INFO] Adam step 3000/25000: train_loss=1.533293e+04 val_loss=7.533415e+01 lr=7.408e-04 best_val=7.411658e+01
+2026-12-21 17:22:35,713 [INFO] Adam step 3100/25000: train_loss=1.542134e+04 val_loss=7.555520e+01 lr=7.334e-04 best_val=7.411658e+01
+2026-12-21 17:22:45,813 [INFO] Adam step 3200/25000: train_loss=1.555422e+04 val_loss=7.586312e+01 lr=7.261e-04 best_val=7.411658e+01
+2026-12-21 17:22:55,812 [INFO] Adam step 3300/25000: train_loss=1.628088e+04 val_loss=7.646041e+01 lr=7.189e-04 best_val=7.411658e+01
+2026-12-21 17:23:06,155 [INFO] Adam step 3400/25000: train_loss=6.112889e+09 val_loss=5.615467e+01 lr=7.118e-04 best_val=5.615467e+01
+2026-12-21 17:23:17,341 [INFO] Adam step 3500/25000: train_loss=1.876316e+08 val_loss=5.606229e+01 lr=7.047e-04 best_val=5.606229e+01
+2026-12-21 17:23:28,237 [INFO] Adam step 3600/25000: train_loss=8.225622e+03 val_loss=5.606458e+01 lr=6.977e-04 best_val=5.606229e+01
+2026-12-21 17:23:38,683 [INFO] Adam step 3700/25000: train_loss=6.912628e+03 val_loss=5.606486e+01 lr=6.907e-04 best_val=5.606229e+01
+2026-12-21 17:23:49,226 [INFO] Adam step 3800/25000: train_loss=6.914246e+03 val_loss=5.606517e+01 lr=6.838e-04 best_val=5.606229e+01
+2026-12-21 17:24:00,075 [INFO] Adam step 3900/25000: train_loss=6.914815e+03 val_loss=5.606550e+01 lr=6.770e-04 best_val=5.606229e+01
+2026-12-21 17:24:10,625 [INFO] Adam step 4000/25000: train_loss=6.915294e+03 val_loss=5.606586e+01 lr=6.703e-04 best_val=5.606229e+01
+2026-12-21 17:24:20,799 [INFO] Adam step 4100/25000: train_loss=6.915831e+03 val_loss=5.606628e+01 lr=6.636e-04 best_val=5.606229e+01
+2026-12-21 17:24:30,759 [INFO] Adam step 4200/25000: train_loss=6.916336e+03 val_loss=5.606675e+01 lr=6.570e-04 best_val=5.606229e+01
+2026-12-21 17:24:40,675 [INFO] Adam step 4300/25000: train_loss=6.917167e+03 val_loss=5.606725e+01 lr=6.505e-04 best_val=5.606229e+01
+2026-12-21 17:24:50,552 [INFO] Adam step 4400/25000: train_loss=6.917224e+03 val_loss=5.606780e+01 lr=6.440e-04 best_val=5.606229e+01
+2026-12-21 17:25:00,424 [INFO] Adam step 4500/25000: train_loss=6.918108e+03 val_loss=5.606838e+01 lr=6.376e-04 best_val=5.606229e+01
+2026-12-21 17:25:10,265 [INFO] Adam step 4600/25000: train_loss=6.918931e+03 val_loss=5.606897e+01 lr=6.313e-04 best_val=5.606229e+01
+2026-12-21 17:25:20,088 [INFO] Adam step 4700/25000: train_loss=6.919414e+03 val_loss=5.606958e+01 lr=6.250e-04 best_val=5.606229e+01
+2026-12-21 17:25:29,928 [INFO] Adam step 4800/25000: train_loss=6.920289e+03 val_loss=5.607021e+01 lr=6.188e-04 best_val=5.606229e+01
+2026-12-21 17:25:39,752 [INFO] Adam step 4900/25000: train_loss=6.920999e+03 val_loss=5.607085e+01 lr=6.126e-04 best_val=5.606229e+01
+2026-12-21 17:25:49,977 [INFO] Adam step 5000/25000: train_loss=6.921691e+03 val_loss=5.607161e+01 lr=6.065e-04 best_val=5.606229e+01
+2026-12-21 17:25:59,946 [INFO] Adam step 5100/25000: train_loss=6.922856e+03 val_loss=5.607242e+01 lr=6.005e-04 best_val=5.606229e+01
+2026-12-21 17:26:10,099 [INFO] Adam step 5200/25000: train_loss=6.923445e+03 val_loss=5.607328e+01 lr=5.945e-04 best_val=5.606229e+01
+2026-12-21 17:26:20,282 [INFO] Adam step 5300/25000: train_loss=6.924458e+03 val_loss=5.607425e+01 lr=5.886e-04 best_val=5.606229e+01
+2026-12-21 17:26:30,352 [INFO] Adam step 5400/25000: train_loss=6.925844e+03 val_loss=5.607533e+01 lr=5.827e-04 best_val=5.606229e+01
+2026-12-21 17:26:40,520 [INFO] Adam step 5500/25000: train_loss=6.926669e+03 val_loss=5.607649e+01 lr=5.769e-04 best_val=5.606229e+01
+2026-12-21 17:26:40,520 [INFO] Adam: val_loss не улучшается 2000 шагов — переключаемся на L-BFGS
+2026-12-21 17:26:40,520 [INFO] Adam завершён: 5500 шагов
+2026-12-21 17:26:54,307 [INFO] L-BFGS step 100/6000: train_loss=5.459317e+03 val_loss=2.247988e+02 best_val=5.606229e+01
+2026-12-21 17:27:08,941 [INFO] L-BFGS step 200/6000: train_loss=4.831014e+03 val_loss=3.450423e+02 best_val=5.606229e+01
+2026-12-21 17:27:23,197 [INFO] L-BFGS step 300/6000: train_loss=3.982635e+03 val_loss=6.141918e+02 best_val=5.606229e+01
+2026-12-21 17:27:37,953 [INFO] L-BFGS step 400/6000: train_loss=3.184633e+03 val_loss=8.125438e+02 best_val=5.606229e+01
+2026-12-21 17:27:52,333 [INFO] L-BFGS step 500/6000: train_loss=2.100315e+03 val_loss=6.071158e+02 best_val=5.606229e+01
+2026-12-21 17:28:06,901 [INFO] L-BFGS step 600/6000: train_loss=1.270397e+03 val_loss=3.046585e+02 best_val=5.606229e+01
+2026-12-21 17:28:21,299 [INFO] L-BFGS step 700/6000: train_loss=6.015269e+02 val_loss=1.173441e+02 best_val=5.606229e+01
+2026-12-21 17:28:35,123 [INFO] L-BFGS step 800/6000: train_loss=3.708946e+02 val_loss=9.846053e+01 best_val=5.606229e+01
+2026-12-21 17:28:48,794 [INFO] L-BFGS step 900/6000: train_loss=2.736799e+02 val_loss=7.156078e+01 best_val=5.606229e+01
+2026-12-21 17:29:02,810 [INFO] L-BFGS step 1000/6000: train_loss=2.196708e+02 val_loss=4.767008e+01 best_val=4.767008e+01
+2026-12-21 17:29:16,711 [INFO] L-BFGS step 1100/6000: train_loss=1.818811e+02 val_loss=3.719532e+01 best_val=3.719532e+01
+2026-12-21 17:29:30,540 [INFO] L-BFGS step 1200/6000: train_loss=1.471052e+02 val_loss=1.666346e+01 best_val=1.666346e+01
+2026-12-21 17:29:44,357 [INFO] L-BFGS step 1300/6000: train_loss=1.226676e+02 val_loss=1.351980e+01 best_val=1.351980e+01
+2026-12-21 17:29:57,819 [INFO] L-BFGS step 1400/6000: train_loss=1.168238e+02 val_loss=1.328883e+01 best_val=1.328883e+01
+2026-12-21 17:30:11,356 [INFO] L-BFGS step 1500/6000: train_loss=1.145093e+02 val_loss=1.081494e+01 best_val=1.081494e+01
+2026-12-21 17:30:25,220 [INFO] L-BFGS step 1600/6000: train_loss=1.113454e+02 val_loss=1.063981e+01 best_val=1.063981e+01
+2026-12-21 17:30:38,598 [INFO] L-BFGS step 1700/6000: train_loss=1.089798e+02 val_loss=7.892079e+00 best_val=7.892079e+00
+2026-12-21 17:30:51,865 [INFO] L-BFGS step 1800/6000: train_loss=1.076412e+02 val_loss=7.750601e+00 best_val=7.750601e+00
+2026-12-21 17:31:05,032 [INFO] L-BFGS step 1900/6000: train_loss=1.067905e+02 val_loss=6.810577e+00 best_val=6.810577e+00
+2026-12-21 17:31:18,318 [INFO] L-BFGS step 2000/6000: train_loss=1.052002e+02 val_loss=6.837506e+00 best_val=6.810577e+00
+2026-12-21 17:31:31,740 [INFO] L-BFGS step 2100/6000: train_loss=1.049890e+02 val_loss=6.900618e+00 best_val=6.810577e+00
+2026-12-21 17:31:45,301 [INFO] L-BFGS step 2200/6000: train_loss=1.027918e+02 val_loss=5.808142e+00 best_val=5.808142e+00
+2026-12-21 17:31:58,532 [INFO] L-BFGS step 2300/6000: train_loss=9.816978e+01 val_loss=5.123398e+00 best_val=5.123398e+00
+2026-12-21 17:32:11,760 [INFO] L-BFGS step 2400/6000: train_loss=9.667401e+01 val_loss=4.926412e+00 best_val=4.926412e+00
+2026-12-21 17:32:25,268 [INFO] L-BFGS step 2500/6000: train_loss=9.630656e+01 val_loss=5.000813e+00 best_val=4.926412e+00
+2026-12-21 17:32:38,569 [INFO] L-BFGS step 2600/6000: train_loss=9.614797e+01 val_loss=4.833304e+00 best_val=4.833304e+00
+2026-12-21 17:32:51,916 [INFO] L-BFGS step 2700/6000: train_loss=9.598271e+01 val_loss=4.691727e+00 best_val=4.691727e+00
+2026-12-21 17:33:05,404 [INFO] L-BFGS step 2800/6000: train_loss=9.564033e+01 val_loss=4.308373e+00 best_val=4.308373e+00
+2026-12-21 17:33:18,703 [INFO] L-BFGS step 2900/6000: train_loss=9.495690e+01 val_loss=4.073023e+00 best_val=4.073023e+00
+2026-12-21 17:33:32,983 [INFO] L-BFGS step 3000/6000: train_loss=9.456534e+01 val_loss=3.889775e+00 best_val=3.889775e+00
+2026-12-21 17:33:47,095 [INFO] L-BFGS step 3100/6000: train_loss=9.422938e+01 val_loss=3.916383e+00 best_val=3.889775e+00
+2026-12-21 17:34:00,579 [INFO] L-BFGS step 3200/6000: train_loss=9.382124e+01 val_loss=4.359331e+00 best_val=3.889775e+00
+2026-12-21 17:34:14,177 [INFO] L-BFGS step 3300/6000: train_loss=9.357810e+01 val_loss=4.406240e+00 best_val=3.889775e+00
+2026-12-21 17:34:27,884 [INFO] L-BFGS step 3400/6000: train_loss=9.346132e+01 val_loss=4.274553e+00 best_val=3.889775e+00
+2026-12-21 17:34:45,263 [INFO] L-BFGS step 3500/6000: train_loss=9.344485e+01 val_loss=4.287570e+00 best_val=3.889775e+00
+2026-12-21 17:35:00,339 [INFO] L-BFGS step 3600/6000: train_loss=9.342072e+01 val_loss=4.228733e+00 best_val=3.889775e+00
+2026-12-21 17:35:20,393 [INFO] L-BFGS step 3700/6000: train_loss=9.340891e+01 val_loss=4.267397e+00 best_val=3.889775e+00
+2026-12-21 17:35:34,854 [INFO] L-BFGS step 3800/6000: train_loss=9.338737e+01 val_loss=4.235051e+00 best_val=3.889775e+00
+2026-12-21 17:35:48,338 [INFO] L-BFGS step 3900/6000: train_loss=9.336333e+01 val_loss=4.153171e+00 best_val=3.889775e+00
+2026-12-21 17:36:01,734 [INFO] L-BFGS step 4000/6000: train_loss=9.327606e+01 val_loss=4.087223e+00 best_val=3.889775e+00
+2026-12-21 17:36:14,725 [INFO] L-BFGS step 4100/6000: train_loss=9.322046e+01 val_loss=3.994952e+00 best_val=3.889775e+00
+2026-12-21 17:36:27,809 [INFO] L-BFGS step 4200/6000: train_loss=9.308277e+01 val_loss=3.884659e+00 best_val=3.884659e+00
+2026-12-21 17:36:42,207 [INFO] L-BFGS step 4300/6000: train_loss=9.304219e+01 val_loss=3.821376e+00 best_val=3.821376e+00
+2026-12-21 17:36:56,156 [INFO] L-BFGS step 4400/6000: train_loss=9.290526e+01 val_loss=3.857495e+00 best_val=3.821376e+00
+2026-12-21 17:37:09,659 [INFO] L-BFGS step 4500/6000: train_loss=9.263024e+01 val_loss=3.688289e+00 best_val=3.688289e+00
+2026-12-21 17:37:22,860 [INFO] L-BFGS step 4600/6000: train_loss=9.191294e+01 val_loss=3.503150e+00 best_val=3.503150e+00
+2026-12-21 17:37:36,338 [INFO] L-BFGS step 4700/6000: train_loss=9.136621e+01 val_loss=3.594334e+00 best_val=3.503150e+00
+2026-12-21 17:37:50,080 [INFO] L-BFGS step 4800/6000: train_loss=9.112139e+01 val_loss=3.663515e+00 best_val=3.503150e+00
+2026-12-21 17:38:04,135 [INFO] L-BFGS step 4900/6000: train_loss=9.107261e+01 val_loss=3.604286e+00 best_val=3.503150e+00
+2026-12-21 17:38:17,337 [INFO] L-BFGS step 5000/6000: train_loss=9.096928e+01 val_loss=3.621765e+00 best_val=3.503150e+00
+2026-12-21 17:38:30,765 [INFO] L-BFGS step 5100/6000: train_loss=9.088742e+01 val_loss=3.702975e+00 best_val=3.503150e+00
+2026-12-21 17:38:43,963 [INFO] L-BFGS step 5200/6000: train_loss=9.073008e+01 val_loss=3.889772e+00 best_val=3.503150e+00
+2026-12-21 17:38:57,133 [INFO] L-BFGS step 5300/6000: train_loss=9.050840e+01 val_loss=3.779112e+00 best_val=3.503150e+00
+2026-12-21 17:39:11,224 [INFO] L-BFGS step 5400/6000: train_loss=9.045372e+01 val_loss=3.888170e+00 best_val=3.503150e+00
+2026-12-21 17:39:24,965 [INFO] L-BFGS step 5500/6000: train_loss=9.038560e+01 val_loss=3.964139e+00 best_val=3.503150e+00
+2026-12-21 17:39:38,256 [INFO] L-BFGS step 5600/6000: train_loss=9.004926e+01 val_loss=3.315019e+00 best_val=3.315019e+00
+2026-12-21 17:39:51,708 [INFO] L-BFGS step 5700/6000: train_loss=8.977671e+01 val_loss=3.335460e+00 best_val=3.315019e+00
+2026-12-21 17:40:05,063 [INFO] L-BFGS step 5800/6000: train_loss=8.973487e+01 val_loss=3.330118e+00 best_val=3.315019e+00
+2026-12-21 17:40:18,523 [INFO] L-BFGS step 5900/6000: train_loss=8.971625e+01 val_loss=3.354461e+00 best_val=3.315019e+00
+2026-12-21 17:40:32,025 [INFO] L-BFGS step 6000/6000: train_loss=8.955749e+01 val_loss=3.336441e+00 best_val=3.315019e+00
+2026-12-21 17:40:32,026 [INFO] L-BFGS завершён: 6000 шагов
+2026-12-21 17:40:32,026 [INFO] Обучение завершено: best_val_loss=3.315019e+00 на шаге 11100 (lbfgs); adam_steps=5500, lbfgs_steps=6000
+2026-12-21 17:40:32,035 [INFO] Artifacts saved to logs\PINNModel

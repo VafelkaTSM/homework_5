@@ -9,3 +9,4 @@ logs\PINNModel\final_model.pt
 logs\CNNModelBottleneck\final_model.pt
 logs\MLPModelBottleneck\final_model.pt
 logs\ViTModelBottleneck\final_model.pt
+my_pinn_criterion_experiment.py

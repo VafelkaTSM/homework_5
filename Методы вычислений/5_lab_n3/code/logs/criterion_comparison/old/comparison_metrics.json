@@ -1,0 +1,27 @@
+{
+  "model": "C:\\Users\\TSM\\Desktop\\homework_5\\Методы вычислений\\5_lab_n3\\code\\trained_models\\PINNModel.pt",
+  "domain": {
+    "x": [
+      0.0,
+      1.0
+    ],
+    "t": [
+      0.0,
+      0.15
+    ]
+  },
+  "grid": {
+    "n_x": 201,
+    "n_t": 151
+  },
+  "series_terms": 2000,
+  "mean_abs_diff": 0.808556043442267,
+  "mean_diff": 0.8084839855420551,
+  "max_abs_diff": 2.5205459594726562,
+  "rmse": 0.9238213099029619,
+  "relative_l2": 1.4378504675790664,
+  "u_exact_min": 0.0,
+  "u_exact_max": 1.0,
+  "u_pinn_min": 0.3357248306274414,
+  "u_pinn_max": 2.5205459594726562
+}

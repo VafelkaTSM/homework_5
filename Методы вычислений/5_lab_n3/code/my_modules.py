@@ -2039,11 +2039,17 @@ class PINNModel(nn.Module):
 
 
 class Criterion1(nn.Module):
-    """Взвешенная сумма невязок УрЧП, начального и граничных условий.
+    """Лосс PINN для уравнения теплопроводности с постоянными весами 1, 1, 1, 1.
 
-    Адаптивные веса обновляются по отношению норм градиентов (EMA).
-    Для валидации используется отдельный метод с фиксированными весами
-    1, 1/10, 1/10, 1/10 и без обновления адаптивных весов.
+    Невязки:
+        PDE: u_t - u_xx;
+        IC:  u(x, 0) - sin(pi * x);
+        BC0: du/dx(0, t);
+        BC1: du/dx(1, t).
+    Каждая невязка усредняется по своим точкам (mean squared residual),
+    поэтому масштаб слагаемых не зависит от числа точек условия. Веса всех
+    четырёх слагаемых постоянны и равны 1: подбор коэффициентов и ручная
+    настройка весов не выполняются. Для валидации используется тот же лосс.
     """
 
     def __init__(self):
@@ -2051,10 +2057,7 @@ class Criterion1(nn.Module):
         self.reset()
 
     def reset(self) -> None:
-        """Сбрасывает адаптивные веса условий перед новым запуском."""
-        self.inert_k_ic = 1.0
-        self.inert_k_bc_0 = 1.0
-        self.inert_k_bc_1 = 1.0
+        """У критерия нет накопленного состояния (веса постоянны)."""
 
     def compute_residuals(
         self,
@@ -2062,7 +2065,7 @@ class Criterion1(nn.Module):
         *,
         create_graph: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Невязки (pde, ic, bc_0, bc_1) без взвешивания.
+        """Средние квадратичные невязки (pde, ic, bc_0, bc_1).
 
         input_output: [(точки УрЧП, выход), (точки IC, выход),
         (точки x=0, выход), (точки x=1, выход)].
@@ -2102,54 +2105,13 @@ class Criterion1(nn.Module):
         boundary_grad_0_t = x_derivative(input_output[2])
         boundary_grad_1_t = x_derivative(input_output[3])
 
-        pde = torch.flatten(grad_t - second_grad_x).pow(2).sum()
-        ic = (
-            torch.flatten(
-                input_output[1][1] - torch.sin(input_output[1][0][:, 0:1]) * torch.pi
-            )
-            .pow(2)
-            .sum()
-        )
-        bc_0 = torch.flatten(boundary_grad_0_t).pow(2).sum()
-        bc_1 = torch.flatten(boundary_grad_1_t).pow(2).sum()
+        pde = (grad_t - second_grad_x).pow(2).mean()
+        ic_points, ic_out = input_output[1]
+        ic_target = torch.sin(torch.pi * ic_points[:, 0:1])
+        ic = (ic_out - ic_target).pow(2).mean()
+        bc_0 = boundary_grad_0_t.pow(2).mean()
+        bc_1 = boundary_grad_1_t.pow(2).mean()
         return pde, ic, bc_0, bc_1
-
-    def _update_weights(
-        self,
-        model: nn.Module,
-        pde: torch.Tensor,
-        ic: torch.Tensor,
-        bc_0: torch.Tensor,
-        bc_1: torch.Tensor,
-    ) -> None:
-        """EMA-обновление адаптивных весов по нормам градиентов."""
-        alpha = 0.1
-        trainable_params = [p for p in model.parameters() if p.requires_grad]
-
-        def grad_norm(loss: torch.Tensor) -> float:
-            grads = torch.autograd.grad(
-                loss,
-                trainable_params,
-                retain_graph=True,
-                allow_unused=True,
-            )
-            return sum(
-                float(grad.flatten().pow(2).sum()) for grad in grads if grad is not None
-            )
-
-        grad_pde_norm = grad_norm(pde)
-        grad_ic_norm = grad_norm(ic)
-        grad_bc_0_norm = grad_norm(bc_0)
-        grad_bc_1_norm = grad_norm(bc_1)
-
-        k_ic = grad_pde_norm / (grad_ic_norm + EPS)
-        self.inert_k_ic = (1 - alpha) * self.inert_k_ic + alpha * k_ic
-
-        k_bc_0 = grad_pde_norm / (grad_bc_0_norm + EPS)
-        self.inert_k_bc_0 = (1 - alpha) * self.inert_k_bc_0 + alpha * k_bc_0
-
-        k_bc_1 = grad_pde_norm / (grad_bc_1_norm + EPS)
-        self.inert_k_bc_1 = (1 - alpha) * self.inert_k_bc_1 + alpha * k_bc_1
 
     def forward(
         self,
@@ -2159,19 +2121,13 @@ class Criterion1(nn.Module):
         update_weights: bool = True,
     ) -> torch.Tensor:
         pde, ic, bc_0, bc_1 = self.compute_residuals(input_output)
-        if update_weights:
-            self._update_weights(model, pde, ic, bc_0, bc_1)
-        return (
-            pde
-            + self.inert_k_ic * ic
-            + self.inert_k_bc_0 * bc_0
-            + self.inert_k_bc_1 * bc_1
-        )
+        # Веса постоянны; model и update_weights сохранены в интерфейсе PINNCriterion.
+        return pde + ic + bc_0 + bc_1
 
     def validation_loss(
         self,
         input_output: list[tuple[torch.Tensor, torch.Tensor]],
     ) -> torch.Tensor:
-        """Лосс валидации с фиксированными весами 1, 1/10, 1/10, 1/10."""
+        """Лосс валидации с теми же постоянными весами 1, 1, 1, 1."""
         pde, ic, bc_0, bc_1 = self.compute_residuals(input_output, create_graph=False)
-        return pde + 0.1 * ic + 0.1 * bc_0 + 0.1 * bc_1
+        return pde + ic + bc_0 + bc_1
